@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>Amnis</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%238b7cff'/%3E%3Cpath d='M6 12q5-4 10 0t10 0M6 20q5-4 10 0t10 0' fill='none' stroke='white' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
 <!--
   Fully self-contained: no CDN scripts, no webfonts, no outbound requests of
   any kind. A local-first memory tool that phones out on every page view is
@@ -328,7 +329,7 @@ a { color: var(--accent); }
 .stat-label { font-size: 10.5px; font-weight: 680; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); }
 .stat-value { font-size: 32px; font-weight: 700; letter-spacing: -.035em; line-height: 1.05; font-variant-numeric: tabular-nums; }
 .stat-sub { font-size: 11.5px; color: var(--ink-3); margin-top: 3px; }
-.stat-spark { position: absolute; right: 0; bottom: 0; width: 96px; height: 34px; opacity: .55; pointer-events: none; }
+.stat-spark { position: absolute; right: 16px; top: 44px; width: 96px; height: 34px; opacity: .8; pointer-events: none; }
 
 .grid-2 { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }
 
@@ -544,6 +545,18 @@ mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: in
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+.notice { padding: 10px 14px; margin-bottom: 14px; border: 1px solid var(--hairline); border-left: 3px solid var(--warn, #f59e0b); border-radius: 10px; background: var(--surface); color: var(--ink-2); font-size: 13px; }
+.list-foot { display: flex; align-items: center; gap: 14px; padding: 10px 2px; color: var(--ink-3); font-size: 12.5px; }
+.button-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.passage { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px; margin-bottom: 10px; border-left: 2px solid var(--hairline); color: var(--ink-2); font-size: 13px; line-height: 1.55; }
+.passage.here { border-left-color: var(--accent); color: var(--ink); background: var(--accent-soft); border-radius: 0 8px 8px 0; }
+.revision { display: flex; align-items: center; gap: 9px; padding: 5px 0; font-size: 12.5px; }
+.revision .row-text { flex: 1; min-width: 0; }
+.link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-align: left; display: block; }
+.link:hover { text-decoration: underline; }
+.push { margin-left: auto; }
+.wiki-doc pre { overflow-x: auto; padding: 12px 14px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface-2); }
+.wiki-doc pre code { background: none; padding: 0; }
 </style>
 </head>
 <body>
@@ -554,7 +567,7 @@ mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: in
       <div class="brand-mark"><canvas id="brand-canvas" width="64" height="64" aria-hidden="true"></canvas></div>
       <div>
         <div class="brand-name">Amnis</div>
-        <div class="brand-sub" id="brand-sub">v0.2.0</div>
+        <div class="brand-sub" id="brand-sub"></div>
       </div>
     </div>
 
@@ -613,6 +626,7 @@ mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: in
 
       <section class="view active" id="view-dashboard" aria-label="Dashboard">
         <div class="stats" id="stats"></div>
+        <div id="notices"></div>
         <div class="grid-2">
           <div class="panel">
             <div class="panel-head">
@@ -636,6 +650,16 @@ mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: in
           <input class="input grow" id="mem-search" type="search" placeholder="Search memories by meaning or keyword…" aria-label="Search memories">
           <select class="select" id="mem-category" style="width:auto" aria-label="Filter by category">
             <option value="">All categories</option>
+          </select>
+          <select class="select" id="mem-state" style="width:auto" aria-label="Which memories">
+            <option value="active">Current</option>
+            <option value="superseded">Superseded</option>
+            <option value="archived">Archived</option>
+            <option value="all">All states</option>
+          </select>
+          <select class="select" id="mem-order" style="width:auto" aria-label="Order">
+            <option value="importance">Most important</option>
+            <option value="recent">Newest</option>
           </select>
           <select class="select" id="mem-importance" style="width:auto" aria-label="Minimum importance">
             <option value="0">Any importance</option>
@@ -668,7 +692,7 @@ mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: in
           <div class="seg" id="graph-density" role="group" aria-label="Node count">
             <button data-limit="80" aria-pressed="true">Focused</button>
             <button data-limit="200" aria-pressed="false">Broad</button>
-            <button data-limit="400" aria-pressed="false">Everything</button>
+            <button data-limit="1000" aria-pressed="false">Everything</button>
           </div>
           <div class="seg" id="graph-isolated" role="group" aria-label="Unconnected nodes">
             <button id="toggle-isolated" aria-pressed="true">Connected only</button>
@@ -708,10 +732,10 @@ mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: in
           <select class="select" id="episode-session" style="width:auto" aria-label="Filter by session">
             <option value="">All sessions</option>
           </select>
-          <input class="input grow" id="episode-topic" type="search" placeholder="Filter by topic…" aria-label="Filter by topic">
+          <input class="input grow" id="episode-query" type="search" placeholder="Search what was said…" aria-label="Search episodes">
           <button class="btn" id="episode-refresh">Refresh</button>
         </div>
-        <div class="panel"><div class="panel-body"><ul class="rows" id="episode-list"></ul></div></div>
+        <div class="panel"><div class="panel-body"><ul class="rows" id="episode-list"></ul><div class="list-foot" id="episode-foot"></div></div></div>
       </section>
 
       <section class="view" id="view-maintenance" aria-label="Maintenance">
@@ -740,7 +764,8 @@ mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: in
       <div class="grid-2">
         <div class="field">
           <label for="ed-category">Category</label>
-          <select class="select" id="ed-category"></select>
+          <input class="input" id="ed-category" list="category-options" maxlength="50">
+          <datalist id="category-options"></datalist>
         </div>
         <div class="field">
           <label for="ed-importance">Importance <span class="hint" id="ed-importance-out">5</span></label>
@@ -754,6 +779,10 @@ mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: in
       <div class="field">
         <label for="ed-context">Context <span class="hint">optional</span></label>
         <input class="input" id="ed-context" placeholder="Where this came from">
+      </div>
+      <div class="field">
+        <label for="ed-expiry">Expires <span class="hint">optional — the last day the fact holds</span></label>
+        <input class="input" id="ed-expiry" type="date">
       </div>
     </div>
     <div class="modal-foot">
@@ -787,19 +816,26 @@ mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: in
 /* ══════════════════════════════════════════════════════════════════
    Amnis dashboard.
 
-   Every value from the server reaches the DOM as a text node. There is no
-   innerHTML interpolation in this file — memory text, wiki content, source
-   paths and error messages are all untrusted, and the previous UI
-   concatenated all four into markup.
+   Every value from the server reaches the DOM as a text node: memory text,
+   wiki content, source paths and error messages are all untrusted.
    ══════════════════════════════════════════════════════════════════ */
 
-const CATEGORIES = ['preference','fact','event','procedure','concept','theme','meta','general'];
+const COLOURED = ['preference','fact','event','procedure','concept','theme'];
 
 function cssVar(name, fallback) {
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   return v || fallback || '';
 }
-const catColor = c => cssVar('--cat-' + (CATEGORIES.includes(c) ? c : 'general'), '#94a3b8');
+
+/* Categories are free text, so unknown ones get a stable colour of their own. */
+function catColor(category) {
+  const name = String(category || 'general');
+  if (COLOURED.includes(name)) return cssVar('--cat-' + name, '#94a3b8');
+  if (name === 'general' || name === 'meta') return cssVar('--cat-general', '#94a3b8');
+  let hash = 0;
+  for (const ch of name) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  return 'hsl(' + (hash % 360) + ' 55% 55%)';
+}
 
 /* ── DOM ─────────────────────────────────────────────────────────── */
 
@@ -808,7 +844,10 @@ function el(tag, props, ...children) {
   for (const [k, v] of Object.entries(props || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === 'class') node.className = v;
-    else if (k === 'style' && typeof v === 'object') Object.assign(node.style, v);
+    else if (k === 'style' && typeof v === 'object') {
+      // setProperty, because plain assignment ignores custom properties like --cat.
+      for (const [p, x] of Object.entries(v)) p.startsWith('--') ? node.style.setProperty(p, x) : (node.style[p] = x);
+    }
     else if (k === 'dataset') Object.assign(node.dataset, v);
     else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
     else node.setAttribute(k, v === true ? '' : String(v));
@@ -881,6 +920,8 @@ const authHeaders = () => {
   return t ? { 'X-Amnis-Token': t } : {};
 };
 
+let askedForToken = false;
+
 async function api(path, options) {
   const opts = Object.assign({ headers: {} }, options || {});
   opts.headers = Object.assign({}, authHeaders(), opts.headers);
@@ -889,12 +930,16 @@ async function api(path, options) {
     opts.body = JSON.stringify(opts.body);
   }
   const res = await fetch(path, opts);
+  if (res.ok && opts.raw) return res;
   let payload = null;
   try { payload = await res.json(); } catch (_) { /* empty body is fine */ }
   if (!res.ok) {
     let detail = (payload && payload.detail) || res.statusText || ('HTTP ' + res.status);
     if (Array.isArray(detail)) detail = detail.map(d => (d.loc ? d.loc.slice(-1)[0] + ': ' : '') + d.msg).join('; ');
-    if (res.status === 401) detail = 'Unauthorised — set an API token from the command palette.';
+    if (res.status === 401) {
+      detail = 'This server needs its API token. Set it from the command palette.';
+      if (!askedForToken) { askedForToken = true; setTimeout(setApiToken, 0); }
+    }
     const err = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
     err.status = res.status;
     throw err;
@@ -924,6 +969,9 @@ function memoryCard(memory) {
     el('div', { class: 'text' }, memory.fact),
     el('div', { class: 'mem-meta' },
       categoryBadge(memory.category),
+      memory.status && memory.status !== 'active' ? el('span', { class: 'tag' }, memory.status) : null,
+      memory.relevant === false ? el('span', { class: 'tag' }, 'weak match') : null,
+      memory.upcoming ? el('span', { class: 'tag' }, 'from ' + memory.valid_from.slice(0, 10)) : null,
       importance(memory.importance),
       el('span', {}, relTime(memory.timestamp)),
       memory.access_count ? el('span', {}, '· ' + memory.access_count + ' recalls') : null,
@@ -968,19 +1016,7 @@ function sparkline(values, color) {
   return canvas;
 }
 
-/* A deterministic shape derived from the value, so the card has a graphic
-   without implying we have history the server does not actually record. */
-function trendFrom(seed, n) {
-  const out = [];
-  let x = (seed % 97) + 13;
-  for (let i = 0; i < n; i++) {
-    x = (x * 1103515245 + 12345) % 2147483648;
-    out.push(0.55 + 0.45 * (i / n) + ((x / 2147483648) - 0.5) * 0.34);
-  }
-  return out;
-}
-
-function statCard(icon, label, value, sub, color) {
+function statCard(icon, label, value, sub, color, history) {
   const valueNode = el('div', { class: 'stat-value' }, '0');
   countUp(valueNode, value);
   return el('div', { class: 'stat' },
@@ -989,7 +1025,7 @@ function statCard(icon, label, value, sub, color) {
       el('div', { class: 'stat-label' }, label)),
     valueNode,
     el('div', { class: 'stat-sub' }, sub),
-    sparkline(trendFrom(Number(value) || 7, 22), color));
+    history && history.some(Boolean) ? sparkline(history, color) : null);
 }
 
 let statusCache = null;
@@ -999,8 +1035,11 @@ async function loadDashboard() {
   fill($('#recent-list'), skeletons(5, 'sk-l'));
 
   let status;
+  let series = {};
   try {
-    status = statusCache = await api('/api/status');
+    const [report, timeline] = await Promise.all([api('/api/status'), api('/api/timeline?days=30')]);
+    status = statusCache = report;
+    series = timeline.series || {};
   } catch (err) {
     fill($('#stats'), emptyState('⚠', 'Could not reach the Amnis API', err.message));
     setStatus('bad', 'offline');
@@ -1010,31 +1049,33 @@ async function loadDashboard() {
   const mem = status.memory || {}, rag = status.rag || {}, wiki = status.wiki || {}, ep = status.episodic || {};
   const degraded = status.status === 'degraded';
   setStatus(degraded ? 'warn' : '', degraded ? 'degraded' : 'operational');
-  if (degraded) for (const [layer, message] of Object.entries(status.errors || {})) toast(layer + ': ' + message, 'err');
+  renderNotices(status);
 
+  const inactive = (mem.superseded || 0) + (mem.archived || 0);
+  const semantic = rag.embedding || {};
   fill($('#stats'),
     statCard('✦', 'Memories', mem.total_memories ?? 0,
-      'avg importance ' + (mem.avg_importance ?? '—') + ' · ' + (mem.keyword_indexed ?? 0) + ' indexed',
-      cssVar('--accent', '#8b7cff')),
-    statCard('▦', 'Indexed chunks', rag.total_chunks ?? 0,
-      (rag.unique_sources ?? 0) + ' sources · ' + (rag.embedding_model || '—'),
-      cssVar('--accent-2', '#4dd9e8')),
+      'average importance ' + (mem.avg_importance ?? '—') + (inactive ? ' · ' + inactive + ' inactive' : ''),
+      cssVar('--accent', '#8b7cff'), series.memories),
+    statCard('▦', 'Documents', rag.unique_sources ?? 0,
+      (rag.total_chunks ?? 0) + ' passages · ' + (semantic.model || 'keyword search only'),
+      cssVar('--accent-2', '#4dd9e8'), series.documents),
     statCard('▤', 'Wiki pages', wiki.total_pages ?? 0,
-      (wiki.total_sources ?? 0) + ' distinct sources · avg v' + (wiki.avg_version ?? '—'),
-      cssVar('--cat-procedure', '#a78bfa')),
+      'from ' + (wiki.total_sources ?? 0) + ' sources',
+      cssVar('--cat-procedure', '#a78bfa'), series.wiki),
     statCard('◷', 'Episodes', ep.total_episodes ?? 0,
-      (ep.unique_sessions ?? 0) + ' sessions logged',
-      cssVar('--good', '#34d399')));
+      (ep.unique_sessions ?? 0) + ' sessions · ' + (ep.unconsolidated ?? 0) + ' not consolidated',
+      cssVar('--good', '#34d399'), series.episodes));
 
   $('#nav-count-memories').textContent = mem.total_memories ?? '';
   $('#nav-count-wiki').textContent = wiki.total_pages ?? '';
   $('#nav-count-episodes').textContent = ep.total_episodes ?? '';
-  $('#brand-sub').textContent = 'v0.2.0 · ' + (mem.total_memories ?? 0) + ' facts';
+  $('#brand-sub').textContent = 'v' + status.version;
 
   renderCategoryChart(mem.by_category || {});
 
   try {
-    const data = await api('/api/memories?limit=8');
+    const data = await api('/api/memories?limit=8&order=recent');
     const list = data.memories || [];
     $('#recent-pill').textContent = list.length ? list.length + ' shown' : '';
     fill($('#recent-list'), list.length
@@ -1046,6 +1087,15 @@ async function loadDashboard() {
   } catch (err) {
     fill($('#recent-list'), emptyState('⚠', 'Could not load memories', err.message));
   }
+}
+
+/* What the user should act on, as text on the page and not a passing toast. */
+function renderNotices(status) {
+  const notices = Object.entries(status.errors || {}).map(([layer, message]) => layer + ': ' + message);
+  const pending = ((status.rag || {}).embedding || {}).pending || 0;
+  if (pending) notices.push(pending + ' items are waiting to be embedded; until then they are found by keyword only.');
+  for (const name of (status.config || {}).ignored_env_vars || []) notices.push(name + ' is set but is not a known setting.');
+  fill($('#notices'), notices.map(text => el('div', { class: 'notice' }, text)));
 }
 
 function renderCategoryChart(byCategory) {
@@ -1071,27 +1121,53 @@ function setStatus(kind, text) {
 
 /* ── Memories ────────────────────────────────────────────────────── */
 
+const PAGE = 50;
+let memoryRequest = 0;
+
+async function loadCategories() {
+  const data = await api('/api/categories');
+  const used = Object.entries(data.used || {});
+  const select = $('#mem-category'), current = select.value;
+  fill(select, el('option', { value: '' }, 'All categories'),
+    used.map(([name, count]) => el('option', { value: name }, name + ' (' + count + ')')));
+  select.value = used.some(([name]) => name === current) ? current : '';
+  fill($('#category-options'), [...used.map(u => u[0]), ...(data.suggested || [])].map(name => el('option', { value: name })));
+}
+
 async function loadMemories() {
   const target = $('#memories-list');
+  const request = ++memoryRequest;
   fill(target, skeletons(5));
-  const params = new URLSearchParams({ limit: '100' });
+  loadCategories().catch(() => {});
   const query = $('#mem-search').value.trim();
-  const category = $('#mem-category').value;
-  const minImportance = $('#mem-importance').value;
-  if (query) params.set('query', query);
-  if (category) params.set('category', category);
-  if (minImportance !== '0') params.set('min_importance', minImportance);
+  const params = { state: $('#mem-state').value, order: $('#mem-order').value, limit: PAGE };
+  if (query) params.query = query;
+  if ($('#mem-category').value) params.category = $('#mem-category').value;
+  if ($('#mem-importance').value !== '0') params.min_importance = $('#mem-importance').value;
+  $('#mem-order').disabled = Boolean(query);
 
+  const list = el('div'), foot = el('div', { class: 'list-foot' });
+  let shown = 0;
+  async function more() {
+    const data = await api('/api/memories?' + new URLSearchParams({ ...params, offset: shown }));
+    if (request !== memoryRequest) return;          // a newer search has replaced this one
+    list.append(...data.memories.map(memoryCard));
+    shown += data.memories.length;
+    const done = data.memories.length < PAGE || (!query && shown >= data.total);
+    fill(foot,
+      el('span', {}, query ? shown + ' best matches' : 'Showing ' + shown + ' of ' + data.total),
+      done ? null : el('button', { class: 'btn btn-sm', onclick: e => {
+        e.currentTarget.disabled = true;
+        more().catch(err => toast(err.message, 'err'));
+      } }, 'Load more'));
+  }
   try {
-    const data = await api('/api/memories?' + params);
-    const list = data.memories || [];
-    fill(target, list.length
-      ? [el('div', { class: 'mem-meta', style: { marginBottom: '13px' } },
-          el('span', {}, 'Showing ' + list.length + ' of ' + (data.grand_total ?? list.length) + ' memories')),
-         ...list.map(memoryCard)]
-      : emptyState('⌕', 'No matches', query ? 'Try fewer or different words.' : 'Store your first memory.'));
+    await more();
+    if (request !== memoryRequest) return;
+    fill(target, shown ? [list, foot]
+      : emptyState('⌕', 'No matches', query ? 'Try fewer or different words.' : 'Nothing here with these filters.'));
   } catch (err) {
-    fill(target, emptyState('⚠', 'Search failed', err.message));
+    if (request === memoryRequest) fill(target, emptyState('⚠', 'Search failed', err.message));
   }
 }
 
@@ -1121,23 +1197,25 @@ async function doSearch() {
   if (!query) { fill(target, emptyState('⌕', 'Type something to search')); return; }
   fill(target, skeletons(4));
 
-  const terms = (query.toLowerCase().match(/[a-z0-9]{3,}/g) || []);
+  const terms = query.toLowerCase().match(/[\p{L}\p{N}_]{3,}/gu) || [];
   try {
     const data = await api('/api/search?query=' + encodeURIComponent(query) +
       '&limit=15&mode=' + encodeURIComponent(searchMode));
     const results = data.results || [];
     if (!results.length) { fill(target, emptyState('⌕', 'No results', 'Nothing indexed matches that.')); return; }
 
+    const how = { both: 'meaning + words', semantic: 'meaning', keyword: 'words' };
     fill(target, results.map(r => {
-      const signal = r.hybrid_score !== undefined ? 'rrf ' + Number(r.hybrid_score).toFixed(4)
-        : r.score !== undefined ? 'cosine ' + Number(r.score).toFixed(3)
-        : r.rank !== undefined ? 'bm25 ' + Number(r.rank).toFixed(2) : '';
-      return el('div', { class: 'result' },
+      const open = () => openPassage(r.source, r.chunk);
+      return el('div', {
+        class: 'result', tabindex: '0', role: 'button', onclick: open,
+        onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } },
+      },
         el('div', { class: 'result-head' },
-          el('span', { class: 'badge', style: { '--cat': cssVar('--ink-3', '#7c8798') } }, r.search_type || 'result'),
-          el('span', { class: 'result-src' }, r.source || 'unknown'),
+          el('span', { class: 'badge', style: { '--cat': cssVar('--ink-3', '#7c8798') } }, how[r.match] || 'result'),
+          el('span', { class: 'result-src' }, r.source),
           r.heading ? el('span', { class: 'tag' }, r.heading) : null,
-          signal ? el('span', { class: 'score' }, signal) : null),
+          el('span', { class: 'score' }, (r.relevant ? '' : 'weak · ') + Number(r.score).toFixed(2))),
         el('div', { class: 'result-body' }, highlight(r.content || '', terms)));
     }));
   } catch (err) {
@@ -1145,11 +1223,22 @@ async function doSearch() {
   }
 }
 
+async function openPassage(source, chunk) {
+  try {
+    const found = await api('/api/document?' + new URLSearchParams({ source, chunk, window: 3 }));
+    openDetail(found.title || 'Document', [
+      detailRow('Path', found.source, true),
+      ...found.chunks.map(c => el('div', { class: 'passage' + (c.chunk === chunk ? ' here' : '') }, c.content)),
+    ], []);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
 /* ── Wiki ────────────────────────────────────────────────────────── */
 
 let wikiPages = [];
 
-async function loadWiki() {
+/* Loads the list, then opens the page that was asked for, or the first one. */
+async function loadWiki(wanted) {
   const listNode = $('#wiki-list');
   fill(listNode, skeletons(7, 'sk-l'));
   const search = $('#wiki-search').value.trim();
@@ -1165,23 +1254,28 @@ async function loadWiki() {
       dataset: { id: p.id }, role: 'option', 'aria-selected': 'false',
       onclick: () => openWikiPage(p.id),
     }, el('span', {}, p.title), el('span', { class: 'wv' }, 'v' + p.version))));
-    openWikiPage(wikiPages[0].id);
+    openWikiPage(wanted || wikiPages[0].id);
   } catch (err) {
     fill(listNode, emptyState('⚠', 'Could not load wiki', err.message));
   }
 }
 
+let wikiPageWanted = null;
+
 async function openWikiPage(pageId) {
+  wikiPageWanted = pageId;
   $$('#wiki-list li').forEach(li => li.setAttribute('aria-selected', String(li.dataset.id === pageId)));
   const doc = $('#wiki-doc');
   fill(doc, skeletons(6, 'sk-l'));
   try {
     const page = await api('/api/wiki/' + encodeURIComponent(pageId));
+    if (wikiPageWanted !== pageId) return; // another page was opened meanwhile
     fill(doc,
       el('div', { class: 'mem-meta', style: { marginBottom: '16px' } },
         el('span', { class: 'tag' }, 'v' + page.version),
         el('span', {}, 'compiled ' + relTime(page.last_compiled)),
-        el('span', {}, '· ' + (page.sources || []).length + ' sources')),
+        el('span', {}, '· ' + (page.sources || []).length + ' sources'),
+        el('button', { class: 'btn btn-danger btn-sm push', onclick: () => deleteWikiPage(page) }, 'Delete page')),
       renderMarkdown(page.content || ''));
     doc.scrollTop = 0;
   } catch (err) {
@@ -1189,17 +1283,31 @@ async function openWikiPage(pageId) {
   }
 }
 
-function openWikiByTitle(title) {
-  const match = wikiPages.find(p => p.title.toLowerCase() === String(title).toLowerCase());
-  if (match) { switchView('wiki'); openWikiPage(match.id); }
-  else toast('No wiki page titled "' + title + '"');
+async function deleteWikiPage(page) {
+  if (!confirm('Delete the page "' + page.title + '"? Compiling can create it again.')) return;
+  try {
+    await api('/api/wiki/' + encodeURIComponent(page.id), { method: 'DELETE' });
+    toast('Page deleted', 'ok');
+    refreshCurrentView();
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+function showWikiPage(pageId) {
+  if (!wikiPages.some(p => p.id === pageId)) $('#wiki-search').value = ''; // a search may hide it
+  switchView('wiki', pageId);
+}
+
+async function openWikiByTitle(title) {
+  try {
+    showWikiPage((await api('/api/wiki/' + encodeURIComponent(title))).id);
+  } catch { toast('No wiki page titled "' + title + '"'); }
 }
 
 /* Markdown to DOM nodes. Wiki content is derived from indexed files, so it
    is untrusted; building real nodes means it can never become markup. */
 function renderInline(text) {
   const out = [];
-  const pattern = /(\[\[([^\]]+)\]\])|(\*\*([^*]+)\*\*)|(`([^`]+)`)|(\[([^\]]+)\]\(([^)]+)\))/g;
+  const pattern = /(\[\[([^\]]+)\]\])|(\*\*([^*]+)\*\*)|(`([^`]+)`)|(\[([^\]]+)\]\(([^)]+)\))|(\*([^*\s][^*]*)\*)/g;
   let last = 0, m;
   while ((m = pattern.exec(text)) !== null) {
     if (m.index > last) out.push(text.slice(last, m.index));
@@ -1219,6 +1327,7 @@ function renderInline(text) {
         ? el('a', { href: href, target: '_blank', rel: 'noopener noreferrer' }, m[8])
         : el('span', {}, m[8]));
     }
+    else if (m[11] !== undefined) out.push(el('em', {}, m[11]));
     last = pattern.lastIndex;
   }
   if (last < text.length) out.push(text.slice(last));
@@ -1227,15 +1336,27 @@ function renderInline(text) {
 
 function renderMarkdown(source) {
   const frag = document.createDocumentFragment();
-  let list = null;
+  let list = null, fence = null;
   for (const raw of String(source).split('\n')) {
     const line = raw.replace(/\s+$/, '');
+    const mark = /^\s*(```+|~~~+)/.exec(line);
+    if (fence) {
+      if (mark && mark[1][0] === fence.mark[0] && mark[1].length >= fence.mark.length) fence = null;
+      else fence.node.append(raw + '\n');
+      continue;
+    }
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     const bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
+    const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
     const quote = /^\s*>\s?(.*)$/.exec(line);
-    if (!bullet && list) { frag.append(list); list = null; }
-    if (heading) frag.append(el('h' + Math.min(heading[1].length, 3), {}, renderInline(heading[2])));
-    else if (bullet) { if (!list) list = el('ul'); list.append(el('li', {}, renderInline(bullet[1]))); }
+    const wanted = bullet ? 'UL' : numbered ? 'OL' : null;
+    if (list && list.tagName !== wanted) { frag.append(list); list = null; }
+    if (mark) {
+      fence = { mark: mark[1], node: el('code') };
+      frag.append(el('pre', {}, fence.node));
+    }
+    else if (heading) frag.append(el('h' + Math.min(heading[1].length, 3), {}, renderInline(heading[2])));
+    else if (wanted) { list = list || el(wanted.toLowerCase()); list.append(el('li', {}, renderInline((bullet || numbered)[1]))); }
     else if (quote) frag.append(el('blockquote', {}, renderInline(quote[1])));
     else if (line.trim()) frag.append(el('p', {}, renderInline(line)));
   }
@@ -1245,47 +1366,68 @@ function renderMarkdown(source) {
 
 /* ── Episodes ────────────────────────────────────────────────────── */
 
+let episodeRequest = 0;
+
 async function loadEpisodes() {
-  const listNode = $('#episode-list');
+  const listNode = $('#episode-list'), foot = $('#episode-foot');
+  const request = ++episodeRequest;
   fill(listNode, skeletons(7, 'sk-l'));
-  const params = new URLSearchParams({ limit: '100' });
+  fill(foot);
+  const params = { limit: 100 };
   const session = $('#episode-session').value;
-  const topic = $('#episode-topic').value.trim();
-  if (session) params.set('session_id', session);
-  if (topic) params.set('topic', topic);
+  const query = $('#episode-query').value.trim();
+  if (session) params.session_id = session;
+  if (query) params.query = query;
+
+  let shown = 0;
+  async function more() {
+    const data = await api('/api/episodes?' + new URLSearchParams({ ...params, offset: shown }));
+    if (request !== episodeRequest) return;         // a newer search has replaced this one
+    if (!shown) fill(listNode);
+    listNode.append(...data.episodes.map(e => el('li', { onclick: () => showEpisodeDetail(e.id) },
+      el('span', { class: 'badge', style: { '--cat': e.role === 'user' ? cssVar('--accent-2') : cssVar('--accent') } }, e.role),
+      el('span', { class: 'row-text' }, e.content),
+      el('span', { class: 'row-side' }, relTime(e.timestamp)))));
+    shown += data.episodes.length;
+    if (!shown) return;
+    const done = data.episodes.length < params.limit || (!query && shown >= data.total);
+    fill(foot,
+      el('span', {}, query ? shown + ' best matches' : 'Showing ' + shown + ' of ' + data.total),
+      done ? null : el('button', { class: 'btn btn-sm', onclick: e => {
+        e.currentTarget.disabled = true;
+        more().catch(err => toast(err.message, 'err'));
+      } }, 'Load more'));
+  }
 
   try {
-    const [episodes, sessions] = await Promise.all([
-      api('/api/episodes?' + params),
-      api('/api/sessions?limit=50'),
-    ]);
+    const [, sessions] = await Promise.all([more(), api('/api/sessions?limit=50')]);
+    if (request !== episodeRequest) return;
     const select = $('#episode-session');
     const current = select.value;
     fill(select, el('option', { value: '' }, 'All sessions'),
       ...(sessions.sessions || []).map(s => el('option', { value: s.session_id },
-        s.session_id.slice(0, 14) + '… (' + s.episodes + ')')));
+        (s.session_id.length > 24 ? s.session_id.slice(0, 24) + '…' : s.session_id) + ' (' + s.episodes + ')')));
     select.value = current;
-
-    const list = episodes.episodes || [];
-    fill(listNode, list.length
-      ? list.map(e => el('li', { onclick: () => showEpisodeDetail(e) },
-          el('span', { class: 'badge', style: { '--cat': e.role === 'user' ? cssVar('--accent-2') : cssVar('--accent') } }, e.role),
-          el('span', { class: 'row-text' }, e.summary || ''),
-          el('span', { class: 'row-side' }, relTime(e.timestamp))))
-      : emptyState('◷', 'No episodes', 'Episodes appear once an agent logs conversation turns.'));
+    if (!shown) fill(listNode, emptyState('◷', 'No episodes', 'Episodes appear once an agent logs conversation turns.'));
   } catch (err) {
-    fill(listNode, emptyState('⚠', 'Could not load episodes', err.message));
+    if (request === episodeRequest) fill(listNode, emptyState('⚠', 'Could not load episodes', err.message));
   }
 }
 
-const showEpisodeDetail = episode => openDetail('Episode', [
-  detailRow('Session', episode.session_id, true),
-  detailRow('Role', episode.role),
-  detailRow('Summary', episode.summary || '—'),
-  detailRow('Topics', (episode.topics || []).join(', ') || '—'),
-  detailRow('Outcome', episode.outcome || '—'),
-  detailRow('Logged', episode.timestamp || '—', true),
-], []);
+async function showEpisodeDetail(episodeId) {
+  try {
+    const e = await api('/api/episodes/' + encodeURIComponent(episodeId));
+    openDetail('Episode', [
+      el('div', { class: 'passage here' }, e.content),
+      detailRow('Session', e.session_id, true),
+      detailRow('Role', e.role),
+      e.summary ? detailRow('Summary', e.summary) : null,
+      detailRow('Topics', (e.topics || []).join(', ') || '—'),
+      e.outcome ? detailRow('Outcome', e.outcome) : null,
+      detailRow('Logged', e.timestamp || '—', true),
+    ], [el('button', { class: 'btn btn-danger', onclick: () => deleteEpisode(e.id) }, 'Erase')]);
+  } catch (err) { toast(err.message, 'err'); }
+}
 
 /* ── Detail + editor ─────────────────────────────────────────────── */
 
@@ -1302,37 +1444,101 @@ function openDetail(title, rows, actions) {
 
 async function showMemoryDetail(memoryId) {
   try {
-    const m = await api('/api/memories/' + encodeURIComponent(memoryId));
+    const { memory: m, revisions, replaced, replaced_by: successor } =
+      await api('/api/memories/' + encodeURIComponent(memoryId) + '/history');
+    const link = other => el('button', { class: 'link', onclick: () => showMemoryDetail(other.id) }, other.fact);
     openDetail('Memory', [
       el('div', { class: 'mem-meta', style: { marginBottom: '12px' } },
         categoryBadge(m.category), importance(m.importance),
-        el('span', {}, 'confidence ' + Number(m.confidence ?? 1).toFixed(2))),
+        m.status === 'active' ? null : el('span', { class: 'tag' }, m.status),
+        m.confidence < 1 ? el('span', {}, 'confidence ' + m.confidence.toFixed(2)) : null),
       detailRow('Fact', m.fact),
       m.context ? detailRow('Context', m.context) : null,
       detailRow('Tags', (m.tags || []).join(', ') || '—'),
       detailRow('Source', m.source || '—'),
       detailRow('Stored', m.timestamp || '—', true),
-      detailRow('Last recalled', (m.last_accessed || '—') + '  ·  ' + (m.access_count || 0) + ' times', true),
-      m.wiki_path ? detailRow('Wiki mirror', m.wiki_path, true) : null,
+      m.expiry ? detailRow('Expires', m.expiry, true) : null,
+      detailRow('Recalled', (m.access_count || 0) + ' times' + (m.access_count ? ', last ' + relTime(m.last_accessed) : '')),
+      successor ? detailRow('Replaced by', link(successor)) : null,
+      replaced.length ? detailRow('Replaced', replaced.map(link)) : null,
+      revisions.length ? detailRow('Earlier versions', revisions.map(r => el('div', { class: 'revision' },
+        el('span', { class: 'tag' }, r.action),
+        el('span', {}, relTime(r.at)),
+        el('span', { class: 'row-text' }, (r.before || {}).fact || ''),
+        el('button', { class: 'btn btn-sm', onclick: () => restoreMemory(m.id, r.revision) }, 'Restore')))) : null,
       detailRow('ID', m.id, true),
     ], [
-      el('button', { class: 'btn btn-danger btn-sm', onclick: () => deleteMemory(m.id) }, 'Delete'),
+      el('button', { class: 'btn btn-danger btn-sm', onclick: () => deleteMemory(m.id) }, 'Erase'),
+      m.status === 'active' ? null
+        : el('button', { class: 'btn btn-sm', onclick: () => restoreMemory(m.id, null) }, 'Make current again'),
       el('button', { class: 'btn btn-primary btn-sm', onclick: () => openEditor(m) }, 'Edit'),
     ]);
   } catch (err) { toast(err.message, 'err'); }
 }
 
-async function deleteMemory(memoryId) {
-  if (!confirm('Delete this memory? Its wiki mirror and vectors go too.')) return;
+async function restoreMemory(memoryId, revision) {
   try {
-    await api('/api/memories/' + encodeURIComponent(memoryId), { method: 'DELETE' });
-    toast('Memory deleted', 'ok');
+    await api('/api/memories/' + encodeURIComponent(memoryId) + '/restore', { method: 'POST', body: { revision } });
+    toast('Memory restored', 'ok');
+    refreshCurrentView();
+    showMemoryDetail(memoryId);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+function remainingCopies(report) {
+  const count = (n, one, many) => n ? n + ' ' + (n === 1 ? one : many) : null;
+  const still = report.still_in || {};
+  return [
+    count((report.earlier_versions || []).length, 'fact it replaced', 'facts it replaced'),
+    count((still.conversations || []).length, 'logged turn', 'logged turns'),
+    count((still.documents || []).length, 'document', 'documents'),
+    count((still.memories || []).length, 'other memory', 'other memories'),
+    count((still.files || []).length, 'old file', 'old files'),
+    ...Object.entries(still.not_listed || {}).map(([name, n]) => n + ' more ' + name),
+  ].filter(Boolean).join(', ');
+}
+
+/* What `forget` found elsewhere, each with a way to look at it or open it. */
+function showRemaining(report) {
+  const still = report.still_in || {};
+  const link = (label, open) => open ? el('button', { class: 'link', onclick: open }, label) : label;
+  const list = (title, items) => items && items.length
+    ? detailRow(title, el('div', {}, items.map(i => el('div', {}, i))))
+    : null;
+  openDetail('Erased. This may say the same', [
+    list('Replaced facts', (report.earlier_versions || []).map(m => link(m.fact, () => showMemoryDetail(m.id)))),
+    list('Memories', (still.memories || []).map(m => link(m.text, () => showMemoryDetail(m.id)))),
+    list('Episodes', (still.conversations || []).map(t => link(t.text, () => showEpisodeDetail(t.id)))),
+    list('Documents', (still.documents || []).map(d => d.path + ': ' + d.text)),
+    list('Files', still.files),
+    list('Not listed', Object.entries(still.not_listed || {}).map(([name, n]) => n + ' more ' + name)),
+  ], []);
+}
+
+async function deleteEpisode(episodeId) {
+  if (!confirm('Erase this logged turn? This cannot be undone.')) return;
+  try {
+    const report = await api('/api/episodes/' + encodeURIComponent(episodeId), { method: 'DELETE' });
+    toast('Turn erased', 'ok');
     closeModal('detail-backdrop');
     refreshCurrentView();
+    if (remainingCopies(report)) showRemaining(report);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function deleteMemory(memoryId) {
+  if (!confirm('Erase this memory and its earlier versions? This cannot be undone.')) return;
+  try {
+    const report = await api('/api/memories/' + encodeURIComponent(memoryId), { method: 'DELETE' });
+    toast('Memory erased', 'ok');
+    closeModal('detail-backdrop');
+    refreshCurrentView();
+    if (remainingCopies(report)) showRemaining(report);
   } catch (err) { toast(err.message, 'err'); }
 }
 
 let editingId = null;
+let editorOpenedWith = {};
 
 function openEditor(memory) {
   editingId = memory ? memory.id : null;
@@ -1343,32 +1549,44 @@ function openEditor(memory) {
   $('#ed-importance-out').textContent = memory ? memory.importance : 5;
   $('#ed-tags').value = memory ? (memory.tags || []).join(', ') : '';
   $('#ed-context').value = memory && memory.context ? memory.context : '';
+  $('#ed-expiry').value = memory && memory.expiry ? memory.expiry.slice(0, 10) : '';
+  editorOpenedWith = Object.fromEntries(Object.entries(editorFields()).map(([k, v]) => [k, JSON.stringify(v)]));
   closeModal('detail-backdrop');
   openModal('editor-backdrop');
+  loadCategories().catch(() => {});
   setTimeout(() => $('#ed-fact').focus(), 50);
+}
+
+function editorFields() {
+  return {
+    fact: $('#ed-fact').value.trim(),
+    category: $('#ed-category').value.trim() || 'general',
+    importance: Number($('#ed-importance').value),
+    tags: $('#ed-tags').value.split(',').map(t => t.trim()).filter(Boolean),
+    context: $('#ed-context').value.trim() || null,
+    expiry: $('#ed-expiry').value || null,
+  };
 }
 
 async function saveMemory() {
   const fact = $('#ed-fact').value.trim();
   if (!fact) { toast('A memory needs some text', 'err'); return; }
-  const payload = {
-    fact,
-    category: $('#ed-category').value,
-    importance: Number($('#ed-importance').value),
-    tags: $('#ed-tags').value.split(',').map(t => t.trim()).filter(Boolean),
-    context: $('#ed-context').value.trim() || null,
-  };
+  const payload = editorFields();
   const button = $('#ed-save');
   button.disabled = true;
   try {
     if (editingId) {
-      // PATCH, not delete-and-recreate: the old UI minted a new ID and reset
-      // the access history every time you fixed a typo.
-      await api('/api/memories/' + encodeURIComponent(editingId), { method: 'PATCH', body: payload });
+      // Only what was touched: the form cannot show an expiry's time of day, and
+      // an agent may have changed another field since it was opened.
+      const changes = Object.fromEntries(Object.entries(payload)
+        .filter(([key, value]) => JSON.stringify(value) !== editorOpenedWith[key]));
+      await api('/api/memories/' + encodeURIComponent(editingId), { method: 'PATCH', body: changes });
       toast('Memory updated', 'ok');
     } else {
-      await api('/api/memories', { method: 'POST', body: payload });
-      toast('Memory stored', 'ok');
+      const saved = await api('/api/memories', { method: 'POST', body: payload });
+      toast(saved.result === 'reinforced' ? 'Already known — reinforced' : 'Memory stored', 'ok');
+      const close = (saved.similar || [])[0];
+      if (close) toast('Similar to: ' + close.fact);
     }
     closeModal('editor-backdrop');
     refreshCurrentView();
@@ -1382,59 +1600,70 @@ async function saveMemory() {
 /* ── Maintenance ─────────────────────────────────────────────────── */
 
 const MAINTENANCE = [
-  { title: 'Consolidate', icon: '⟳', detail: 'Extract durable facts from recent conversation logs, then reflect over them.',
+  { title: 'Consolidate', icon: '⟳', detail: 'Distil conversation turns that have not been read yet into facts.',
     label: 'Run consolidation', path: '/api/consolidate', confirm: 'Consolidation writes new memories. Continue?' },
-  { title: 'Prune preview', icon: '◑', detail: 'Report what pruning would remove, without deleting anything.',
-    label: 'Dry run', path: '/api/prune', body: { dry_run: true } },
-  { title: 'Prune', icon: '✂', detail: 'Decay confidence, drop expired, merge duplicates, remove stale low-importance memories.',
-    label: 'Prune for real', path: '/api/prune', body: { dry_run: false },
-    confirm: 'This permanently deletes memories. Continue?', danger: true },
-  { title: 'Index notes', icon: '▦', detail: 'Scan the notes directory and embed anything new or changed.',
+  { title: 'Prune', icon: '✂', detail: 'Archive expired, repeated and long-unused unimportant facts. Archived facts can be restored. Facts that are only similar are listed, never merged.',
+    label: 'Prune', path: '/api/prune', body: { dry_run: false }, confirm: 'Archive what the preview lists?',
+    preview: { label: 'Preview', path: '/api/prune', body: { dry_run: true } } },
+  { title: 'Index notes', icon: '▦', detail: 'Bring the search index up to date with the notes directories.',
     label: 'Index notes', path: '/api/index-notes' },
-  { title: 'Index wiki', icon: '▤', detail: 'Embed the wiki directory. Compiled pages are tagged so they cannot cite themselves.',
+  { title: 'Index wiki', icon: '▤', detail: 'Index pages you wrote by hand in the wiki directory. Compiled pages are searchable already.',
     label: 'Index wiki', path: '/api/index-wiki' },
-  { title: 'Rebuild memory index', icon: '⌗', detail: 'Rebuild the keyword index behind recall. Run once after upgrading from 0.1.',
-    label: 'Reindex', path: '/api/reindex-memories' },
+  { title: 'Check integrity', icon: '⌗', detail: 'Verify that every index agrees with the data. Repair rebuilds only what can be derived.',
+    label: 'Repair', path: '/api/doctor?fix=true', preview: { label: 'Check', path: '/api/doctor' } },
+  { title: 'Export', icon: '⇩', detail: 'Download facts and episodes as JSON lines, or the graph as GraphML for Gephi and similar tools.',
+    label: 'Export memories', download: ['/api/export', 'amnis-export.jsonl'],
+    preview: { label: 'Export graph', download: ['/api/graph.graphml', 'amnis.graphml'] } },
 ];
 
-function renderMaintenance() {
-  fill($('#maintenance-grid'), MAINTENANCE.map(action => {
-    const button = el('button', { class: 'btn ' + (action.danger ? 'btn-danger' : 'btn-primary') + ' btn-sm' }, action.label);
-    button.addEventListener('click', async () => {
-      if (action.confirm && !confirm(action.confirm)) return;
-      const original = action.label;
-      fill(button, el('span', { class: 'spinner' }), ' Working…');
-      button.disabled = true;
-      try {
+async function download(path, name) {
+  // Through fetch, because a plain link could not carry the token.
+  const response = await api(path, { raw: true });
+  const url = URL.createObjectURL(await response.blob());
+  el('a', { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function maintenanceButton(title, action, style) {
+  const button = el('button', { class: 'btn btn-sm ' + style }, action.label);
+  button.addEventListener('click', async () => {
+    if (action.confirm && !confirm(action.confirm)) return;
+    fill(button, el('span', { class: 'spinner' }), ' Working…');
+    button.disabled = true;
+    try {
+      if (action.download) await download(...action.download);
+      else {
         const result = await api(action.path, { method: 'POST', body: action.body || {} });
         $('#maintenance-output').textContent = JSON.stringify(result, null, 2);
-        toast(action.title + ' finished', 'ok');
+        toast(title + ' finished', 'ok');
         loadDashboard();
-      } catch (err) {
-        $('#maintenance-output').textContent = 'Error: ' + err.message;
-        toast(err.message, 'err');
-      } finally {
-        fill(button, original);
-        button.disabled = false;
       }
-    });
-    return el('div', { class: 'panel' },
-      el('div', { class: 'panel-head' },
-        el('span', { class: 'stat-ico', 'aria-hidden': 'true' }, action.icon),
-        el('h2', {}, action.title)),
-      el('div', { class: 'panel-body' },
-        el('p', { style: { margin: '0 0 15px', color: 'var(--ink-2)', fontSize: '13px' } }, action.detail),
-        button));
-  }));
+    } catch (err) {
+      $('#maintenance-output').textContent = 'Error: ' + err.message;
+      toast(err.message, 'err');
+    } finally {
+      fill(button, action.label);
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
+function renderMaintenance() {
+  fill($('#maintenance-grid'), MAINTENANCE.map(action => el('div', { class: 'panel' },
+    el('div', { class: 'panel-head' },
+      el('span', { class: 'stat-ico', 'aria-hidden': 'true' }, action.icon),
+      el('h2', {}, action.title)),
+    el('div', { class: 'panel-body' },
+      el('p', { style: { margin: '0 0 15px', color: 'var(--ink-2)', fontSize: '13px' } }, action.detail),
+      el('div', { class: 'button-row' },
+        action.preview ? maintenanceButton(action.title, action.preview, '') : null,
+        maintenanceButton(action.title, action, 'btn-primary'))))));
 }
 
 /* ══ Knowledge graph ═══════════════════════════════════════════════
-   A force-directed layout on canvas, written here rather than pulled from
-   a CDN. Beyond the dependency, the previous version had three real
-   defects: it never fitted the view, so with a few hundred nodes most of
-   the graph sat outside the canvas; it had no collision force, so clusters
-   collapsed into unreadable blobs; and it drew every label at every zoom,
-   which buried the picture under text.
+   A force-directed layout on canvas, with no library: it fits the view to
+   the graph, keeps nodes apart, and labels only what there is room for.
 
    The simulation cools to a stop and then idles at zero CPU. It only wakes
    for interaction. */
@@ -1458,6 +1687,9 @@ const EDGE_STYLE = {
   tag:    { dist: 74,  strength: 0.55, varName: '--accent' },
   topic:  { dist: 108, strength: 0.35, varName: '--cat-procedure' },
   source: { dist: 132, strength: 0.24, varName: '--accent-2' },
+  link:   { dist: 96,  strength: 0.40, varName: '--accent-2' },
+  related:{ dist: 120, strength: 0.25, varName: '--cat-procedure' },
+  similar:{ dist: 84,  strength: 0.45, varName: '--good' },
 };
 
 /* ── sizing ──────────────────────────────────────────────────────── */
@@ -1514,7 +1746,7 @@ async function loadGraph() {
     // Well-connected nodes read as bigger; that is the graph's own signal.
     for (const n of G.nodes) n.r += Math.min(4.5, Math.sqrt(n.degree) * 1.1);
 
-      G.loaded = true;
+    G.loaded = true;
     G.selected = null;
     G.hover = null;
     renderLegend();
@@ -1557,7 +1789,7 @@ function graphReheat(alpha) {
   if (!G.running) { G.running = true; requestAnimationFrame(graphTick); }
 }
 
-const REPULSION = 450;
+const REPULSION = 1500;
 // Repulsion is softened below a 10px separation. Without a floor, two nodes
 // that drift near-coincident produce a four-figure impulse and are flung out
 // of the working area, which is what tore the old layout apart.
@@ -1613,7 +1845,7 @@ function graphTick() {
 
   // Centering weakens as the graph grows, so a large graph spreads out
   // instead of being crushed into the same disc as a small one.
-  const centering = CENTERING * Math.sqrt(200 / Math.max(1, nodes.length));
+  const centering = CENTERING * Math.sqrt(200 / Math.max(120, nodes.length));
   // Hard containment. The repulsion cutoff means two clusters more than
   // 250px apart stop seeing each other; without a boundary a disconnected
   // component can drift indefinitely and the fit then zooms out to nothing.
@@ -1682,6 +1914,7 @@ function animateView(scale, tx, ty) {
     G.ty = y0 + (ty - y0) * k;
     graphDraw();
     if (t < 1) requestAnimationFrame(step);
+    else setHud();
   })(start);
 }
 
@@ -1689,6 +1922,12 @@ function focusNode(node) {
   const scale = Math.max(G.scale, 1.5);
   animateView(scale, G.w / 2 - node.x * scale, G.h / 2 - node.y * scale);
 }
+
+const groupColors = () => ({
+  memory: cssVar('--good', '#34d399'),
+  wiki: cssVar('--accent', '#9b87ff'),
+  document: cssVar('--accent-2', '#4dd9e8'),
+});
 
 /* ── rendering ───────────────────────────────────────────────────── */
 
@@ -1712,6 +1951,12 @@ function graphDraw() {
     focus = G.matches;
   }
 
+  // Resolved once per frame: a computed-style lookup per edge is what makes
+  // a large graph stutter.
+  const groupColor = groupColors();
+  const edgeColor = {};
+  for (const [kind, style] of Object.entries(EDGE_STYLE)) edgeColor[kind] = cssVar(style.varName, ink2);
+
   ctx.setTransform(G.dpr, 0, 0, G.dpr, 0, 0);
   ctx.clearRect(0, 0, G.w, G.h);
   ctx.translate(G.tx, G.ty);
@@ -1724,15 +1969,14 @@ function graphDraw() {
     if (!G.visible.has(e.source.group) || !G.visible.has(e.target.group)) continue;
     const lit = !focus || (focus.has(e.source.id) && focus.has(e.target.id));
     if (focus && !lit) continue;                    // dimmed edges are simply omitted
-    const style = EDGE_STYLE[e.kind] || EDGE_STYLE.tag;
     const dx = e.target.x - e.source.x, dy = e.target.y - e.source.y;
     const mx = (e.source.x + e.target.x) / 2, my = (e.source.y + e.target.y) / 2;
     const bow = 0.11;
     ctx.beginPath();
     ctx.moveTo(e.source.x, e.source.y);
     ctx.quadraticCurveTo(mx - dy * bow, my + dx * bow, e.target.x, e.target.y);
-    ctx.strokeStyle = cssVar(style.varName, ink2);
-    ctx.globalAlpha = focus ? 0.62 : 0.2;
+    ctx.strokeStyle = edgeColor[e.kind] || edgeColor.tag;
+    ctx.globalAlpha = focus ? 0.7 : 0.36;
     ctx.lineWidth = hairline * (focus ? 1.7 : 1.1);
     ctx.stroke();
   }
@@ -1751,7 +1995,7 @@ function graphDraw() {
     if (lit && heat > 0.55) {
       ctx.beginPath();
       ctx.arc(n.x, n.y, n.r + 6 / G.scale, 0, Math.PI * 2);
-      ctx.fillStyle = n.color;
+      ctx.fillStyle = groupColor[n.group];
       ctx.globalAlpha = 0.13 * heat;
       ctx.fill();
       ctx.globalAlpha = lit ? 1 : 0.13;
@@ -1769,7 +2013,7 @@ function graphDraw() {
       ctx.lineTo(n.x - n.r, n.y);
       ctx.closePath();
     }
-    ctx.fillStyle = n.color;
+    ctx.fillStyle = groupColor[n.group];
     ctx.fill();
     ctx.lineWidth = 1.6 / G.scale;
     ctx.strokeStyle = surf;
@@ -1791,25 +2035,33 @@ function graphDraw() {
   }
   ctx.globalAlpha = 1;
 
-  // ── labels, last so nothing overdraws them
+  // ── labels, last so nothing overdraws them, and in order of importance:
+  // one that would cover another is left out until you zoom in.
   if (labelled.size) {
-    const size = Math.max(9.5, Math.min(13, 11.5 / G.scale));
+    const size = 11.5 / G.scale;                    // the same on screen at every zoom
     ctx.font = '500 ' + size.toFixed(2) + 'px ui-sans-serif, system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    for (const n of nodes) {
-      if (!labelled.has(n.id)) continue;
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const taken = [];
+    for (const id of labelled) {
+      const n = byId.get(id);
+      if (!n) continue;
       const text = n.label.length > 30 ? n.label.slice(0, 30) + '…' : n.label;
-      const y = n.y + n.r + 4 / G.scale;
-      const width = ctx.measureText(text).width;
+      const half = ctx.measureText(text).width / 2 + 3 / G.scale;
+      const top = n.y + n.r + 3 / G.scale, bottom = top + size * 1.3;
+      if (taken.some(t => n.x - half < t[1] && n.x + half > t[0] && top < t[3] && bottom > t[2])) continue;
+      // Pages and focused nodes are always named; other names stay off their neighbours.
+      if (!focus && n.group !== 'wiki' && nodes.some(o => o !== n && Math.abs(o.x - n.x) < half + o.r * 0.6
+          && o.y + o.r * 0.6 > top && o.y - o.r * 0.6 < bottom)) continue;
+      taken.push([n.x - half, n.x + half, top, bottom]);
       // A soft plate behind the text keeps it readable over dense edges.
       ctx.globalAlpha = 0.72;
       ctx.fillStyle = surf;
-      roundRectFill(ctx, n.x - width / 2 - 3 / G.scale, y - 1 / G.scale,
-        width + 6 / G.scale, size * 1.25, 3 / G.scale);
+      roundRectFill(ctx, n.x - half, top, half * 2, size * 1.3, 3 / G.scale);
       ctx.globalAlpha = 1;
-      ctx.fillStyle = (anchor && n === anchor) ? ink : ink2;
-      ctx.fillText(text, n.x, y);
+      ctx.fillStyle = n === anchor ? ink : ink2;
+      ctx.fillText(text, n.x, top + 1 / G.scale);
     }
   }
 
@@ -1866,10 +2118,11 @@ function renderLegend() {
     if (G.hideIsolated && n.degree === 0) continue;
     counts[n.group] = (counts[n.group] || 0) + 1;
   }
+  const color = groupColors();
   const rows = [
-    ['memory', 'dot', cssVar('--good', '#34d399'), 'Memories'],
-    ['wiki', 'sq', cssVar('--accent', '#9b87ff'), 'Wiki pages'],
-    ['document', 'dia', cssVar('--accent-2', '#4dd9e8'), 'Documents'],
+    ['memory', 'dot', color.memory, 'Memories'],
+    ['wiki', 'sq', color.wiki, 'Wiki pages'],
+    ['document', 'dia', color.document, 'Documents'],
   ];
   fill($('#graph-legend'), rows.map(([group, shape, color, label]) =>
     el('div', {
@@ -1924,15 +2177,14 @@ function showTip(node, point) {
   const tip = $('#graph-tip');
   if (!node) { tip.style.display = 'none'; return; }
   const meta = node.meta || {};
-  const kindColor = node.color;
+  const kindColor = groupColors()[node.group];
   fill(tip,
     el('div', { class: 'tip-kind', style: { color: kindColor } }, node.group),
     // textContent, never markup: tooltips carry raw memory text.
     el('div', {}, node.tooltip || node.label),
     el('div', { class: 'tip-meta' },
-      node.group === 'memory' ? 'importance ' + meta.importance + '/10 · ' + meta.category
-        : node.group === 'wiki' ? 'version ' + meta.version
-        : (meta.chunks || 0) + ' chunks · ' + (meta.origin || 'note'),
+      node.group === 'memory' ? 'importance ' + node.weight + '/10 · ' + meta.category
+        : node.group === 'document' ? meta.chunks + ' passages' : '',
       node.degree ? '  ·  ' + node.degree + ' links' : ''));
   tip.style.display = 'block';
   const box = tip.getBoundingClientRect();
@@ -1942,13 +2194,12 @@ function showTip(node, point) {
 
 function openGraphNode(node) {
   if (node.group === 'memory') { showMemoryDetail(node.meta.id); return; }
-  if (node.group === 'wiki') { switchView('wiki'); openWikiPage(node.meta.id); return; }
+  if (node.group === 'wiki') { showWikiPage(node.meta.id); return; }
   openDetail('Document', [
     detailRow('Path', node.meta.path, true),
-    detailRow('Chunks', String(node.meta.chunks)),
-    detailRow('Origin', node.meta.origin || 'note'),
+    detailRow('Passages', String(node.meta.chunks)),
     detailRow('Links', String(node.degree)),
-  ], []);
+  ], [el('button', { class: 'btn btn-primary btn-sm', onclick: () => openPassage(node.meta.path, 0) }, 'Read')]);
 }
 
 function initGraph() {
@@ -2128,11 +2379,23 @@ function runPaletteItem(index) {
 }
 
 function setApiToken() {
-  const current = localStorage.getItem(TOKEN_KEY) || '';
-  const next = prompt('X-Amnis-Token for mutating requests (blank to clear):', current);
-  if (next === null) return;
-  if (next.trim()) { localStorage.setItem(TOKEN_KEY, next.trim()); toast('Token saved', 'ok'); }
-  else { localStorage.removeItem(TOKEN_KEY); toast('Token cleared'); }
+  const input = el('input', { class: 'input', type: 'password', id: 'token-input', autocomplete: 'current-password' });
+  input.value = localStorage.getItem(TOKEN_KEY) || '';
+  const save = () => {
+    const token = input.value.trim();
+    if (token) localStorage.setItem(TOKEN_KEY, token); else localStorage.removeItem(TOKEN_KEY);
+    askedForToken = false;
+    closeModal('detail-backdrop');
+    refreshCurrentView();
+  };
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+  openDetail('API token', [
+    el('div', { class: 'field' },
+      el('label', { for: 'token-input' }, 'The value of AMNIS_API_TOKEN on the server',
+        el('span', { class: 'hint' }, ' kept in this browser; empty to forget it')),
+      input),
+  ], [el('button', { class: 'btn btn-primary btn-sm', onclick: save }, 'Save')]);
+  setTimeout(() => input.focus(), 50);
 }
 
 const THEMES = ['system', 'light', 'dark'];
@@ -2167,7 +2430,7 @@ const VIEWS = {
 
 let currentView = 'dashboard';
 
-function switchView(name) {
+function switchView(name, wanted) {
   if (!VIEWS[name]) return;
   currentView = name;
   $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
@@ -2184,7 +2447,7 @@ function switchView(name) {
     // the next frame — loading before that seeds every node at the origin.
     requestAnimationFrame(() => { graphResize(); VIEWS[name].load(); });
   } else {
-    VIEWS[name].load();
+    VIEWS[name].load(wanted);
   }
 }
 
@@ -2198,7 +2461,7 @@ async function compileWiki() {
   toast('Compiling wiki — this can take a while…');
   try {
     const result = await api('/api/compile-wiki', { method: 'POST', body: {} });
-    toast('Compiled ' + result.compiled + ' pages', 'ok');
+    toast(result.changed + ' of ' + result.compiled + ' pages written', 'ok');
     if (currentView === 'wiki') loadWiki();
     loadDashboard();
   } catch (err) { toast(err.message, 'err'); }
@@ -2215,11 +2478,6 @@ function init() {
   applyTheme(localStorage.getItem('amnis.theme') || 'system');
   drawBrand();
 
-  for (const cat of CATEGORIES) {
-    $('#mem-category').append(el('option', { value: cat }, cat));
-    $('#ed-category').append(el('option', { value: cat }, cat));
-  }
-
   $$('.nav-btn').forEach(b => b.addEventListener('click', () => switchView(b.dataset.view)));
   $('#theme-toggle').addEventListener('click', cycleTheme);
   $('#new-memory-btn').addEventListener('click', () => openEditor(null));
@@ -2228,9 +2486,9 @@ function init() {
   $('#mem-search-btn').addEventListener('click', loadMemories);
   $('#mem-search').addEventListener('keydown', e => { if (e.key === 'Enter') loadMemories(); });
   $('#mem-category').addEventListener('change', loadMemories);
-  $('#mem-importance').addEventListener('change', loadMemories);
+  for (const id of ['#mem-importance', '#mem-state', '#mem-order']) $(id).addEventListener('change', loadMemories);
   $('#mem-clear-btn').addEventListener('click', () => {
-    $('#mem-search').value = ''; $('#mem-category').value = ''; $('#mem-importance').value = '0';
+    $('#mem-search').value = ''; $('#mem-category').value = ''; $('#mem-importance').value = '0'; $('#mem-state').value = 'active';
     loadMemories();
   });
 
@@ -2278,7 +2536,7 @@ function init() {
 
   $('#episode-refresh').addEventListener('click', loadEpisodes);
   $('#episode-session').addEventListener('change', loadEpisodes);
-  $('#episode-topic').addEventListener('keydown', e => { if (e.key === 'Enter') loadEpisodes(); });
+  $('#episode-query').addEventListener('keydown', e => { if (e.key === 'Enter') loadEpisodes(); });
 
   $('#ed-save').addEventListener('click', saveMemory);
   $('#ed-importance').addEventListener('input', e => { $('#ed-importance-out').textContent = e.target.value; });

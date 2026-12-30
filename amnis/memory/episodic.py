@@ -1,7 +1,7 @@
-"""Episodic memory — chronological event logging (CoALA episodic layer).
+"""Episodic memory — what was said, when, and how it turned out.
 
-Episodic memory is autobiographical and expiring; semantic memory (the fact
-store) is durable. Consolidation promotes the former into the latter.
+Episodes are raw and expire; facts are distilled and stay. Consolidation turns
+the former into the latter, and marks each episode it has read.
 """
 
 from __future__ import annotations
@@ -11,182 +11,33 @@ import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import String as SAString
-from sqlalchemy import cast, desc, func
+from sqlalchemy import func, select
 
+from .. import files, retrieval, vectors
 from ..config import config
-from ..database import ConversationLog, session_scope
-from .store import escape_like
+from ..database import ConversationLog, get_engine, scrub, session_scope
+from ..text import STOP_WORDS, snippet
+from . import store
+from .store import _sql_time, parse_time
 
-# Public: consolidation reuses this list, and it was previously private, so
-# the two modules maintained separate near-identical copies.
-STOP_WORDS = {
-    "the",
-    "a",
-    "an",
-    "is",
-    "are",
-    "was",
-    "were",
-    "be",
-    "been",
-    "being",
-    "have",
-    "has",
-    "had",
-    "do",
-    "does",
-    "did",
-    "will",
-    "would",
-    "could",
-    "should",
-    "may",
-    "might",
-    "can",
-    "shall",
-    "to",
-    "of",
-    "in",
-    "for",
-    "on",
-    "with",
-    "at",
-    "by",
-    "from",
-    "as",
-    "into",
-    "through",
-    "during",
-    "before",
-    "after",
-    "above",
-    "below",
-    "between",
-    "and",
-    "but",
-    "or",
-    "nor",
-    "not",
-    "so",
-    "yet",
-    "both",
-    "either",
-    "neither",
-    "each",
-    "every",
-    "all",
-    "any",
-    "few",
-    "more",
-    "most",
-    "other",
-    "some",
-    "such",
-    "no",
-    "only",
-    "own",
-    "same",
-    "that",
-    "this",
-    "these",
-    "those",
-    "it",
-    "its",
-    "i",
-    "me",
-    "my",
-    "we",
-    "our",
-    "you",
-    "your",
-    "he",
-    "him",
-    "his",
-    "she",
-    "her",
-    "they",
-    "them",
-    "their",
-    "what",
-    "which",
-    "who",
-    "whom",
-    "when",
-    "where",
-    "why",
-    "how",
-    "if",
-    "then",
-    "else",
-    "about",
-    "just",
-    "also",
-    "very",
-    "too",
-    "really",
-    "actually",
-    "basically",
-    "here",
-    "there",
-    "up",
-    "down",
-    "out",
-    "off",
-    "over",
-    "back",
-    "well",
-    "get",
-    "got",
-    "go",
-    "going",
-    "went",
-    "come",
-    "came",
-    "take",
-    "took",
-    "make",
-    "made",
-    "know",
-    "knows",
-    "think",
-    "thinks",
-    "say",
-    "says",
-    "said",
-    "see",
-    "let",
-    "like",
-    "want",
-    "use",
-    "used",
-    "using",
-    "need",
-    "needs",
-}
+ROLES = ("user", "assistant", "tool", "system")
+OUTCOMES = ("success", "failure", "neutral")
 
-_STOP_WORDS = STOP_WORDS  # backwards-compatible alias
+_FILLER = STOP_WORDS | set(
+    "get got go going went come came take took make made know knows think thinks say says said see let "
+    "like want use used using need needs okay yes please thanks really actually basically well back".split()
+)
 
 
 def extract_topics(text: str, max_topics: int = 5) -> list[str]:
-    """Extract key topics by frequency, minus stop words."""
-    if not text:
-        return []
-    words = re.findall(r"\b[a-z]{3,}\b", text.lower())
-    meaningful = [w for w in words if w not in STOP_WORDS]
-    if not meaningful:
-        return []
-    return [word for word, _ in Counter(meaningful).most_common(max_topics)]
+    """The most frequent meaningful words. Works for any alphabet."""
+    found = [w for w in re.findall(r"[^\W\d_]{3,}", (text or "").lower()) if w not in _FILLER]
+    return [word for word, _ in Counter(found).most_common(max_topics)]
 
 
 def generate_summary(text: str, max_words: int = 30) -> str:
-    if not text:
-        return ""
-    cleaned = re.sub(r"\s+", " ", text).strip()
-    words = cleaned.split()
-    if len(words) <= max_words:
-        return cleaned
-    return " ".join(words[:max_words]) + "..."
+    split = (text or "").split()
+    return " ".join(split) if len(split) <= max_words else " ".join(split[:max_words]) + "…"
 
 
 def log_episode(
@@ -197,49 +48,67 @@ def log_episode(
     topics: list[str] | None = None,
     outcome: str | None = None,
     results: dict | None = None,
+    timestamp: str | datetime | None = None,
 ) -> dict:
-    """Log a conversation turn, auto-deriving summary and topics if omitted."""
-    if not summary:
-        summary = generate_summary(content)
-    if not topics:
-        topics = extract_topics(content)
+    """Log a conversation turn, deriving summary and topics when omitted."""
+    if not (session_id or "").strip():
+        raise ValueError("session_id must not be empty")
+    if not (content or "").strip():
+        raise ValueError("content must not be empty")
+    if role not in ROLES:
+        raise ValueError(f"role must be one of {', '.join(ROLES)}, got {role!r}")
+    if outcome is not None and outcome not in OUTCOMES:
+        raise ValueError(f"outcome must be one of {', '.join(OUTCOMES)}, got {outcome!r}")
 
     with session_scope() as session:
         entry = ConversationLog(
             id=str(uuid.uuid4()),
-            session_id=session_id,
+            session_id=session_id.strip(),
             role=role,
             content=content,
-            timestamp=datetime.now(UTC),
-            summary=summary,
-            topics=topics,
+            timestamp=parse_time(timestamp, "timestamp") or datetime.now(UTC),
+            summary=summary or generate_summary(content),
+            topics=topics or extract_topics(content),
             outcome=outcome,
             results=results,
         )
         session.add(entry)
-        # Flush so the new row is counted; otherwise the cap was enforced one
-        # episode late and the buffer grew past episodic_max_per_session.
         session.flush()
+        logged = _episode_to_dict(entry)
+    vectors.embed_later()
+    return logged
 
-        count = (
-            session.query(func.count(ConversationLog.id))
-            .filter(ConversationLog.session_id == session_id)
-            .scalar()
-            or 0
+
+def _conditions(
+    session_id=None, topic=None, role=None, since=None, until=None, outcome=None
+) -> tuple[str, tuple]:
+    sql: list[str] = []
+    params: list = []
+    for column, value in (("session_id", session_id), ("role", role), ("outcome", outcome)):
+        if value:
+            sql.append(f"e.{column} = ?")
+            params.append(value)
+    if since:
+        sql.append("e.timestamp >= ?")
+        params.append(_sql_time(parse_time(since, "since")))
+    if until:
+        sql.append("e.timestamp <= ?")
+        params.append(_sql_time(parse_time(until, "until", end_of_day=True)))
+    if topic:
+        sql.append(
+            "EXISTS (SELECT 1 FROM json_each(COALESCE(e.topics, '[]')) t "
+            "WHERE instr(casefold(t.value), ?) > 0)"
         )
-        excess = count - config.episodic_max_per_session
-        if excess > 0:
-            oldest = (
-                session.query(ConversationLog)
-                .filter(ConversationLog.session_id == session_id)
-                .order_by(ConversationLog.timestamp)
-                .limit(excess)
-                .all()
-            )
-            for old in oldest:
-                session.delete(old)
+        params.append(topic.casefold())
+    return " AND ".join(sql) or "1", tuple(params)
 
-        return _episode_to_dict(entry)
+
+def count(**filters) -> int:
+    """How many turns there are, with the filters of ``recall_episodes``."""
+    where, params = _conditions(**filters)
+    with get_engine().connect() as conn:
+        found = conn.exec_driver_sql(f"SELECT COUNT(*) FROM conversation_logs e WHERE {where}", params)
+        return int(found.scalar() or 0)
 
 
 def recall_episodes(
@@ -247,119 +116,203 @@ def recall_episodes(
     topic: str | None = None,
     role: str | None = None,
     limit: int = 20,
-    since: datetime | None = None,
+    since: str | datetime | None = None,
+    until: str | datetime | None = None,
+    query: str | None = None,
+    outcome: str | None = None,
+    max_chars: int = 1000,
+    offset: int = 0,
 ) -> list[dict]:
-    with session_scope() as session:
-        q = session.query(ConversationLog)
-        if session_id:
-            q = q.filter(ConversationLog.session_id == session_id)
-        if role:
-            q = q.filter(ConversationLog.role == role)
-        if since:
-            q = q.filter(ConversationLog.timestamp >= since)
-        if topic:
-            like = f"%{escape_like(topic)}%"
-            q = q.filter(cast(ConversationLog.topics, SAString).ilike(like, escape="\\"))
+    """Past turns: newest first, or best match first when ``query`` is given."""
+    limit, offset = max(1, limit), max(0, offset)
+    where, params = _conditions(session_id, topic, role, since, until, outcome)
 
-        rows = q.order_by(desc(ConversationLog.timestamp)).limit(max(1, limit)).all()
-        return [_episode_to_dict(r) for r in rows]
+    hits: dict[str, retrieval.Hit] = {}
+    if query and query.strip():
+        found = retrieval.search(
+            query,
+            kinds=("episode",),
+            limit=limit + offset,
+            where=retrieval.Filter(
+                f"EXISTS (SELECT 1 FROM conversation_logs e WHERE e.id = i.ref AND {where})", params
+            ),
+        )
+        hits = {h.ref: h for h in found[offset:]}
+        ids = list(hits)
+    with session_scope() as session:
+        if not hits and not (query and query.strip()):
+            ids = [
+                r[0]
+                for r in session.connection().exec_driver_sql(
+                    f"SELECT e.id FROM conversation_logs e WHERE {where} "
+                    "ORDER BY e.timestamp DESC, e.rowid DESC LIMIT ? OFFSET ?",
+                    (*params, limit, offset),
+                )
+            ]
+        rows = {
+            r.id: r
+            for start in range(0, len(ids), 500)
+            for r in session.scalars(
+                select(ConversationLog).where(ConversationLog.id.in_(ids[start : start + 500]))
+            )
+        }
+        episodes = []
+        for episode_id in ids:
+            if episode_id not in rows:
+                continue
+            episode = _episode_to_dict(rows[episode_id], query or "", max_chars)
+            if episode_id in hits:
+                episode["score"] = hits[episode_id].score
+                episode["similarity"] = hits[episode_id].similarity
+                episode["relevant"] = hits[episode_id].relevant
+                episode["near"] = hits[episode_id].near
+            episodes.append(episode)
+        return episodes
+
+
+def _find_turn(session, episode_id: str) -> ConversationLog | None:
+    """A turn by its id or an unambiguous prefix of it."""
+    wanted = (episode_id or "").strip()
+    if len(wanted) < 6:
+        return None
+    found = session.scalars(
+        select(ConversationLog).where(ConversationLog.id.startswith(wanted, autoescape=True)).limit(2)
+    ).all()
+    exact = [turn for turn in found if turn.id == wanted] or found
+    if len(exact) > 1:
+        raise ValueError(f"id prefix {wanted!r} is ambiguous; use more characters")
+    return exact[0] if exact else None
+
+
+def get_episode(episode_id: str) -> dict | None:
+    """One turn in full."""
+    with session_scope() as session:
+        entry = _find_turn(session, episode_id)
+        return _episode_to_dict(entry, max_chars=10**9) if entry else None
+
+
+def forget_turn(episode_id: str) -> dict | None:
+    """Erase one logged turn, given its id or an unambiguous prefix of it."""
+    with session_scope() as session:
+        turn = _find_turn(session, episode_id)
+        if turn is None:
+            return None
+        text, turn_id, session_id = turn.content, turn.id, turn.session_id
+        session.delete(turn)
+    scrub()
+    report: dict = {"erased": 1, "kind": "conversation turn", "id": turn_id}
+    still = {"memories": store.facts_from_turn(session_id, text), "files": files.copies_containing([text])}
+    still = {name: entries for name, entries in still.items() if entries}
+    if still:
+        report["still_in"] = still
+    return report
 
 
 def get_session_summary(session_id: str) -> dict:
     with session_scope() as session:
-        episodes = (
-            session.query(ConversationLog)
-            .filter(ConversationLog.session_id == session_id)
+        episodes = session.scalars(
+            select(ConversationLog)
+            .where(ConversationLog.session_id == session_id)
             .order_by(ConversationLog.timestamp)
-            .all()
-        )
-        if not episodes:
-            return {
-                "session_id": session_id,
-                "episodes": 0,
-                "duration_minutes": 0,
-                "topics": [],
-            }
-
-        all_topics: Counter = Counter()
-        for ep in episodes:
-            if ep.topics:
-                all_topics.update(ep.topics)
-
-        duration = (episodes[-1].timestamp - episodes[0].timestamp).total_seconds() / 60
-
-        return {
+        ).all()
+        topics: Counter = Counter()
+        for episode in episodes:
+            topics.update(episode.topics or [])
+        report = {
             "session_id": session_id,
             "episodes": len(episodes),
-            "duration_minutes": round(duration, 1),
-            "start_time": episodes[0].timestamp.isoformat(),
-            "end_time": episodes[-1].timestamp.isoformat(),
-            "topics": [t for t, _ in all_topics.most_common(10)],
+            "duration_minutes": 0,
+            "topics": [t for t, _ in topics.most_common(10)],
         }
+        if episodes:
+            first, last = episodes[0].timestamp, episodes[-1].timestamp
+            report["duration_minutes"] = round((last - first).total_seconds() / 60, 1)
+            report["start_time"] = first.isoformat()
+            report["end_time"] = last.isoformat()
+        return report
 
 
 def list_sessions(limit: int = 25) -> list[dict]:
-    """Most recent sessions with episode counts — powers the web UI timeline."""
     with session_scope() as session:
-        rows = (
-            session.query(
-                ConversationLog.session_id,
-                func.count(ConversationLog.id),
-                func.max(ConversationLog.timestamp),
-            )
+        latest = func.max(ConversationLog.timestamp)
+        rows = session.execute(
+            select(ConversationLog.session_id, func.count(), latest)
             .group_by(ConversationLog.session_id)
-            .order_by(desc(func.max(ConversationLog.timestamp)))
+            .order_by(latest.desc())
             .limit(max(1, limit))
-            .all()
-        )
+        ).all()
         return [
-            {
-                "session_id": sid,
-                "episodes": int(cnt),
-                "last_seen": last.isoformat() if last else None,
-            }
-            for sid, cnt, last in rows
+            {"session_id": sid, "episodes": n, "last_seen": last.isoformat() if last else None}
+            for sid, n, last in rows
         ]
 
 
 def prune_old_episodes(days: int | None = None) -> int:
+    """Delete turns past the retention window, and the oldest of very long sessions.
+
+    Of a session over ``AMNIS_EPISODIC_MAX_PER_SESSION`` only turns that
+    consolidation has read are dropped; an unread one may hold the one fact
+    worth keeping. Nothing calls this by itself.
+    """
     days = config.episodic_retention_days if days is None else days
+    if days < 1:
+        raise ValueError("days must be at least 1")
     cutoff = datetime.now(UTC) - timedelta(days=days)
     with session_scope() as session:
-        return (
+        deleted = (
             session.query(ConversationLog)
             .filter(ConversationLog.timestamp < cutoff)
             .delete(synchronize_session=False)
         )
+        most = config.episodic_max_per_session
+        crowded = session.execute(
+            select(ConversationLog.session_id, func.count())
+            .group_by(ConversationLog.session_id)
+            .having(func.count() > most)
+        ).all()
+        for session_id, total in crowded:
+            for old in session.scalars(
+                select(ConversationLog)
+                .where(ConversationLog.session_id == session_id, ConversationLog.consolidated_at.is_not(None))
+                .order_by(ConversationLog.timestamp)
+                .limit(total - most)
+            ):
+                session.delete(old)
+                deleted += 1
+    if deleted:
+        scrub()
+    return deleted
 
 
 def stats() -> dict:
     with session_scope() as session:
-        total = session.query(func.count(ConversationLog.id)).scalar() or 0
-        if not total:
-            return {
-                "total_episodes": 0,
-                "unique_sessions": 0,
-                "oldest_episode": None,
-                "newest_episode": None,
-            }
-        oldest = session.query(func.min(ConversationLog.timestamp)).scalar()
-        newest = session.query(func.max(ConversationLog.timestamp)).scalar()
-        unique_sessions = session.query(func.count(func.distinct(ConversationLog.session_id))).scalar() or 0
-        return {
-            "total_episodes": int(total),
-            "unique_sessions": int(unique_sessions),
-            "oldest_episode": oldest.isoformat() if oldest else None,
-            "newest_episode": newest.isoformat() if newest else None,
-        }
+        total, sessions, oldest, newest = session.execute(
+            select(
+                func.count(),
+                func.count(func.distinct(ConversationLog.session_id)),
+                func.min(ConversationLog.timestamp),
+                func.max(ConversationLog.timestamp),
+            )
+        ).one()
+        waiting = session.scalar(select(func.count()).where(ConversationLog.consolidated_at.is_(None)))
+    return {
+        "total_episodes": total,
+        "unique_sessions": sessions,
+        "unconsolidated": waiting,
+        "oldest_episode": oldest.isoformat() if oldest else None,
+        "newest_episode": newest.isoformat() if newest else None,
+    }
 
 
-def _episode_to_dict(ep: ConversationLog) -> dict:
+def _episode_to_dict(ep: ConversationLog, query: str = "", max_chars: int = 1000) -> dict:
+    content = snippet(ep.content, query, max_chars)
     return {
         "id": ep.id,
         "session_id": ep.session_id,
         "role": ep.role,
-        "summary": ep.summary or (ep.content[:100] + "..."),
+        "content": content,
+        "truncated": len(content) < len(ep.content.strip()),
+        "summary": ep.summary or generate_summary(ep.content),
         "topics": ep.topics or [],
         "outcome": ep.outcome,
         "results": ep.results,

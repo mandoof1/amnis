@@ -1,8 +1,7 @@
-#!/bin/bash
-# Amnis Web UI — quick start script
-# Usage: ./amnis-web.sh [port]
-PORT=${1:-8799}
-cd "$(dirname "$0")"
-echo "☀️ Amnis Web UI starting on http://127.0.0.1:$PORT"
-echo "   Press Ctrl+C to stop"
-exec ~/amnis/env/bin/python -m amnis web
+#!/bin/sh
+# Start the dashboard from a checkout: ./amnis-web.sh [port]
+cd "$(dirname "$0")" || exit 1
+for python in env/bin/python .venv/bin/python; do
+    [ -x "$python" ] && exec "$python" -m amnis web ${1:+--port "$1"}
+done
+exec amnis web ${1:+--port "$1"}

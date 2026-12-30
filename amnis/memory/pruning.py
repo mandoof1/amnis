@@ -1,205 +1,312 @@
-"""Automated cleanup of stale, low-importance, and duplicate facts.
+"""Automatic clean-up. Everything here archives; nothing is deleted.
 
-Conservative by design: manual entries are never auto-deleted, and everything
-supports ``dry_run``.
-
-Fixes over 0.1: the age arithmetic here used to mix a naive "now" with aware
-column values (``TypeError`` on every run); merged duplicates lost tags when
-either side was ``None``; and deletions left the mirrored wiki file and its
-ChromaDB chunks behind, so "deleted" memories kept coming back in search.
+Facts a person wrote (sources ``manual``, ``cli``, ``web-ui``) are never
+archived for being old or unimportant. ``dry_run`` changes nothing at all.
 """
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 
+import numpy as np
+from sqlalchemy import select
+
+from .. import embedding, vectors
 from ..config import config
-from ..database import MemoryFact, session_scope
-from .store import _purge_memory_artifacts
+from ..database import MemoryFact, get_engine, session_scope
+from ..text import normalise
+from . import store
+
+MIN_CONFIDENCE = 0.1
 
 
-def prune_low_importance(
-    threshold: int | None = None,
-    unaccessed_days: int | None = None,
-    dry_run: bool = False,
-) -> dict:
-    """Delete low-importance memories that nothing has touched in a while."""
-    threshold = config.prune_low_importance if threshold is None else threshold
-    unaccessed_days = config.prune_unaccessed_days if unaccessed_days is None else unaccessed_days
-    now = datetime.now(UTC)
-    cutoff = now - timedelta(days=unaccessed_days)
+def decay_confidence(dry_run: bool = False) -> dict:
+    """Lower the confidence of derived facts that nothing has recalled.
 
-    doomed: list[tuple[str, str | None]] = []
-    with session_scope() as session:
-        candidates = (
-            session.query(MemoryFact)
-            .filter(
-                MemoryFact.importance < threshold,
-                MemoryFact.last_accessed < cutoff,
-                MemoryFact.source != "manual",
-            )
-            .order_by(MemoryFact.importance, MemoryFact.last_accessed)
-            .limit(config.prune_batch_size)
-            .all()
-        )
-
-        if not candidates:
-            return {
-                "pruned": 0,
-                "candidates": 0,
-                "dry_run": dry_run,
-                "aged_memories": [],
-                "importance_threshold": threshold,
-                "unaccessed_days": unaccessed_days,
-                "message": "No low-importance stale memories found.",
-            }
-
-        ages = [
-            {
-                "id": c.id,
-                "fact": c.fact[:80],
-                "importance": c.importance,
-                "source": c.source,
-                "days_unaccessed": (now - c.last_accessed).days,
-            }
-            for c in candidates
-        ]
-        total = len(candidates)
-
-        if not dry_run:
-            doomed = [(c.id, c.wiki_path) for c in candidates]
-            for c in candidates:
-                session.delete(c)
-
-    for memory_id, wiki_path in doomed:
-        _purge_memory_artifacts(memory_id, wiki_path)
-
-    return {
-        "pruned": total if not dry_run else 0,
-        "dry_run": dry_run,
-        "candidates": total,
-        "aged_memories": ages[:5],
-        "importance_threshold": threshold,
-        "unaccessed_days": unaccessed_days,
-    }
-
-
-def prune_expired() -> int:
-    """Remove memories past their expiry date, artifacts included."""
-    from .store import clear_expired
-
-    return clear_expired()
-
-
-def merge_duplicates(similarity_check: bool = False, dry_run: bool = False) -> dict:
-    """Merge memories whose first 50 characters match, keeping the best one."""
-    doomed: list[tuple[str, str | None]] = []
-    merged_details: list[dict] = []
-    merged = 0
-
-    with session_scope() as session:
-        all_memories = session.query(MemoryFact).order_by(MemoryFact.timestamp).all()
-
-        groups: dict[str, list[MemoryFact]] = {}
-        for m in all_memories:
-            groups.setdefault(m.fact[:50].lower().strip(), []).append(m)
-
-        for group in groups.values():
-            if len(group) < 2:
-                continue
-
-            group.sort(key=lambda x: (x.importance or 0, len(x.fact)), reverse=True)
-            keeper, duplicates = group[0], group[1:]
-
-            for dup in duplicates:
-                merged += 1
-                merged_details.append(
-                    {
-                        "kept": keeper.fact[:80],
-                        "removed": dup.fact[:80],
-                        "kept_id": keeper.id,
-                        "removed_id": dup.id,
-                    }
-                )
-
-                if dry_run:
-                    continue
-
-                keeper.access_count = (keeper.access_count or 0) + (dup.access_count or 0)
-                keeper.importance = max(keeper.importance or 0, dup.importance or 0)
-                keeper.confidence = max(keeper.confidence or 0.0, dup.confidence or 0.0)
-                if len(dup.fact) > len(keeper.fact):
-                    keeper.fact = dup.fact
-                # set() over both sides: `keeper.tags + dup.tags` raised
-                # TypeError whenever either column was NULL.
-                keeper.tags = sorted(set(keeper.tags or []) | set(dup.tags or []))
-                if dup.last_accessed and keeper.last_accessed:
-                    keeper.last_accessed = max(keeper.last_accessed, dup.last_accessed)
-
-                doomed.append((dup.id, dup.wiki_path))
-                session.delete(dup)
-
-    for memory_id, wiki_path in doomed:
-        _purge_memory_artifacts(memory_id, wiki_path)
-
-    if not dry_run and merged:
-        from .store import reindex_keywords
-
-        reindex_keywords()
-
-    return {
-        "merged": merged if not dry_run else 0,
-        "dry_run": dry_run,
-        "candidates": merged,
-        "details": merged_details[:10],
-    }
-
-
-def decay_importance() -> dict:
-    """Decay confidence of auto-extracted facts that go unreinforced.
-
-    ``confidence *= rate ** days_since_last_access`` for non-manual facts.
+    Each day without use costs ``confidence_decay_rate``, counted once: the date
+    of the last decay is stored, so running this twice in a row changes nothing.
     """
-    rate = config.confidence_decay_rate
     now = datetime.now(UTC)
     decayed = 0
     lowest = 1.0
-
     with session_scope() as session:
-        candidates = (
-            session.query(MemoryFact).filter(MemoryFact.source != "manual", MemoryFact.confidence > 0.1).all()
-        )
-        for mem in candidates:
-            if not mem.last_accessed:
+        for entry in session.scalars(
+            select(MemoryFact).where(
+                MemoryFact.status == "active",
+                MemoryFact.source.in_(store.DERIVED_SOURCES),
+                MemoryFact.confidence > MIN_CONFIDENCE,
+            )
+        ):
+            since = max((t for t in (entry.last_accessed, entry.decayed_at) if t), default=None)
+            days = (now - since).days if since else 0
+            if days < 1:
                 continue
-            days = (now - mem.last_accessed).days
-            if days <= 1:
+            value = max(MIN_CONFIDENCE, round(entry.confidence * config.confidence_decay_rate**days, 4))
+            if value >= entry.confidence:
                 continue
-            new_conf = round((mem.confidence or 1.0) * (rate**days), 4)
-            if new_conf >= (mem.confidence or 1.0):
-                continue
-            mem.confidence = max(new_conf, 0.1)
             decayed += 1
-            lowest = min(lowest, mem.confidence)
+            lowest = min(lowest, value)
+            if not dry_run:
+                entry.confidence = value
+                entry.decayed_at = now
+    return {"decayed_facts": decayed, "lowest_confidence": lowest if decayed else None}
 
-    return {"decayed_facts": decayed, "lowest_confidence": round(lowest, 4)}
+
+_CONTRACTIONS = [
+    (re.compile(r"\bcan't\b|\bcannot\b"), "can not"),
+    (re.compile(r"\bwon't\b"), "will not"),
+    (re.compile(r"n't\b"), " not"),
+    (re.compile(r"'re\b"), " are"),
+    (re.compile(r"'ve\b"), " have"),
+    (re.compile(r"'ll\b"), " will"),
+    (re.compile(r"\bi'm\b"), "i am"),
+]
+
+
+def _wording(text: str) -> list[str]:
+    """A fact's words, without what never changes its meaning.
+
+    That is only case, articles, spelled-out contractions, and punctuation at
+    the edges of a word. Symbols inside or attached stay, since "C" and "C++",
+    or "5" and "-5", are different things.
+    """
+    text = normalise(text).replace("’", "'")
+    for pattern, full in _CONTRACTIONS:
+        text = pattern.sub(full, text)
+    found = (re.sub(r"^[\"“”‘'(\[`]+|[\"“”‘',.;:!)\]`]+$", "", w) for w in text.split())
+    return [w for w in found if w and w not in ("a", "an", "the")]
+
+
+def says_the_same(a: str, b: str) -> bool:
+    """True if two facts are the same statement, word for word.
+
+    Deliberately narrow, because a merge happens without anyone looking. One
+    extra word can be the whole point: "the server runs Debian" and "the backup
+    server runs Debian", "every Monday" and "every other Monday". Facts that are
+    merely close are listed for the agent or user to judge.
+    """
+    return _key(a) == _key(b)
+
+
+def _key(text: str) -> str:
+    return " ".join(_wording(text)) or normalise(text)
+
+
+def find_duplicates() -> list[list[str]]:
+    """Groups of ids of active facts that say the same thing."""
+    groups: dict[str, list[str]] = {}
+    for memory_id, text in _active_facts().items():
+        groups.setdefault(_key(text), []).append(memory_id)
+    return [group for group in groups.values() if len(group) > 1]
+
+
+def possible_duplicates(limit: int = 20) -> list[dict]:
+    """Pairs of facts close enough that one may be redundant, closest first.
+
+    Never acted on: "listens on 8080" and "listens on 9090" are near-identical
+    vectors.
+    """
+    facts = _active_facts()
+    pairs = [
+        {
+            "ids": [a, b],
+            "facts": [facts[a][:200], facts[b][:200]],
+            "similarity": round(similarity, 3),
+        }
+        for a, b, similarity in _close_pairs(facts, limit)
+    ]
+    return pairs
+
+
+def _active_facts() -> dict[str, str]:
+    with session_scope() as session:
+        return dict(
+            session.execute(select(MemoryFact.id, MemoryFact.fact).where(MemoryFact.status == "active")).all()
+        )
+
+
+def _close_pairs(facts: dict[str, str], limit: int) -> list[tuple[str, str, float]]:
+    """The closest pairs of facts within the model's duplicate range, except true duplicates.
+
+    Only the best are kept along the way. Thousands of notes in the same form
+    ("Invoice 1041 was paid in March") make millions of pairs.
+    """
+    try:
+        vectors.catch_up(("memory",))
+        item_ids, matrix = vectors.index.matrix("memory")
+    except embedding.EmbeddingError:
+        return []
+    if len(item_ids) < 2:
+        return []
+    with get_engine().connect() as conn:
+        ref_of = dict(conn.exec_driver_sql("SELECT id, ref FROM items WHERE kind = 'memory'").fetchall())
+    refs = [ref_of.get(int(i)) for i in item_ids]
+    keep = np.array([r in facts for r in refs])
+    refs = [r for r in refs if r in facts]
+    matrix = matrix[keep]
+    numbers: dict[str, int] = {}
+    wording = np.array([numbers.setdefault(_key(facts[r]), len(numbers)) for r in refs])
+    threshold = embedding.spec().duplicate
+    best: list[tuple[float, int, int]] = []
+    rows_at_once = max(16, 2_000_000 // max(1, len(refs)))
+    for start in range(0, len(refs), rows_at_once):
+        block = matrix[start : start + rows_at_once] @ matrix[start:].T
+        block[wording[start : start + rows_at_once, None] == wording[None, start:]] = -1.0
+        rows, cols = np.nonzero(np.triu(block >= threshold, k=1))
+        values = block[rows, cols]
+        top = np.argsort(-values, kind="stable")[:limit]
+        best += zip(
+            values[top].tolist(), (start + rows[top]).tolist(), (start + cols[top]).tolist(), strict=True
+        )
+        best = sorted(best, key=lambda pair: (-pair[0], pair[1], pair[2]))[:limit]
+        if len(best) == limit:
+            threshold = max(threshold, best[-1][0])
+    return [(refs[a], refs[b], similarity) for similarity, a, b in best]
+
+
+def merge_duplicates(dry_run: bool = False) -> dict:
+    """Fold facts that say the same thing into the most complete one."""
+    merged = 0
+    details: list[dict] = []
+    mirrors: list[str] = []
+    keepers: list[dict] = []
+    for group in find_duplicates():
+        with session_scope() as session:
+            entries = session.scalars(
+                select(MemoryFact).where(MemoryFact.id.in_(group), MemoryFact.status == "active")
+            ).all()
+            if len(entries) < 2:
+                continue
+            entries.sort(
+                key=lambda m: (
+                    len(m.fact),
+                    m.source in store.USER_SOURCES,
+                    m.importance or 0,
+                    -(m.timestamp.timestamp() if m.timestamp else 0),
+                ),
+                reverse=True,
+            )
+            keeper, duplicates = entries[0], entries[1:]
+            merged += len(duplicates)
+            details += [
+                {
+                    "kept_id": keeper.id,
+                    "kept": keeper.fact[:120],
+                    "removed_id": d.id,
+                    "removed": d.fact[:120],
+                }
+                for d in duplicates
+            ]
+            if dry_run:
+                continue
+            store.record_revision(session, keeper, "merge", f"absorbed {len(duplicates)} duplicates")
+            for d in duplicates:
+                keeper.importance = max(keeper.importance or 1, d.importance or 1)
+                keeper.confidence = max(keeper.confidence or 0.0, d.confidence or 0.0)
+                keeper.access_count = (keeper.access_count or 0) + (d.access_count or 0)
+                keeper.tags = store.clean_tags([*(keeper.tags or []), *(d.tags or [])])
+                keeper.context = keeper.context or d.context
+                # As long as one of them holds, the fact does.
+                keeper.expiry = max(keeper.expiry, d.expiry) if keeper.expiry and d.expiry else None
+                keeper.valid_from = (
+                    min(keeper.valid_from, d.valid_from) if keeper.valid_from and d.valid_from else None
+                )
+                if d.superseded_by and not keeper.superseded_by:  # a replacement is due
+                    keeper.superseded_by, keeper.valid_to = d.superseded_by, d.valid_to
+                if d.source in store.USER_SOURCES:
+                    keeper.source = d.source
+                if d.timestamp and keeper.timestamp:
+                    keeper.timestamp = min(keeper.timestamp, d.timestamp)
+                store.retire(session, d, "archived", "duplicate of another fact", superseded_by=keeper.id)
+                mirrors.append(d.id)
+            session.flush()
+            keepers.append(store._fact_to_dict(keeper))
+    store._delete_mirrors(mirrors)
+    for keeper in keepers:
+        store._write_mirror(keeper)
+    return {
+        "merged": 0 if dry_run else merged,
+        "candidates": merged,
+        "details": details[:20],
+        "dry_run": dry_run,
+    }
+
+
+def prune_low_importance(
+    threshold: int | None = None, unaccessed_days: int | None = None, dry_run: bool = False
+) -> dict:
+    """Archive low-importance facts that nothing has recalled in a while."""
+    threshold = config.prune_low_importance if threshold is None else threshold
+    days = config.prune_unaccessed_days if unaccessed_days is None else unaccessed_days
+    now = datetime.now(UTC)
+    listed: list[dict] = []
+    mirrors: list[str] = []
+    with session_scope() as session:
+        entries = session.scalars(
+            select(MemoryFact)
+            .where(
+                MemoryFact.status == "active",
+                MemoryFact.importance < threshold,
+                MemoryFact.last_accessed < now - timedelta(days=days),
+                # An unknown (NULL) source fails this test too, and so is left alone.
+                MemoryFact.source.not_in(store.USER_SOURCES),
+            )
+            .order_by(MemoryFact.importance, MemoryFact.last_accessed)
+        ).all()
+        for entry in entries:
+            listed.append(
+                {
+                    "id": entry.id,
+                    "fact": entry.fact[:120],
+                    "importance": entry.importance,
+                    "days_unaccessed": (now - entry.last_accessed).days,
+                }
+            )
+            if not dry_run:
+                store.retire(
+                    session, entry, "archived", f"unused for {days} days, importance below {threshold}"
+                )
+                mirrors.append(entry.id)
+    store._delete_mirrors(mirrors)
+    return {
+        "archived": 0 if dry_run else len(listed),
+        "candidates": len(listed),
+        "details": listed[:20],
+        "dry_run": dry_run,
+    }
+
+
+def purge_archived(days: int) -> int:
+    """Permanently erase facts archived at least ``days`` ago. Never automatic."""
+    if days < 0:
+        raise ValueError("days must not be negative")
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    with session_scope() as session:
+        doomed = session.scalars(
+            select(MemoryFact.id).where(MemoryFact.status == "archived", MemoryFact.updated_at <= cutoff)
+        ).all()
+    return store.erase(doomed, look_elsewhere=False)["erased"]
 
 
 def run_pipeline(dry_run: bool = False) -> dict:
-    """Decay confidence, drop expired, merge duplicates, prune stale."""
-    decayed = decay_importance()
-    expired = 0 if dry_run else prune_expired()
+    """Decay confidence, archive expired and stale facts, merge exact duplicates."""
+    decayed = decay_confidence(dry_run=dry_run)
+    expired = store.stats()["expired"]
+    if not dry_run:
+        expired = store.clear_expired()
     duplicates = merge_duplicates(dry_run=dry_run)
-    low_imp = prune_low_importance(dry_run=dry_run)
-
+    stale = prune_low_importance(dry_run=dry_run)
     return {
+        "dry_run": dry_run,
         "confidence_decayed": decayed["decayed_facts"],
         "lowest_confidence": decayed["lowest_confidence"],
-        "expired_removed": expired,
-        "duplicates_merged": duplicates["merged"],
-        "duplicate_candidates": duplicates["candidates"],
-        "low_importance_pruned": low_imp["pruned"],
-        "low_importance_candidates": low_imp["candidates"],
-        "dry_run": dry_run,
-        "total_removed": expired + duplicates["merged"] + low_imp["pruned"],
+        "expired": expired,
+        "duplicates": duplicates["candidates"],
+        "stale": stale["candidates"],
+        "total_archived": 0 if dry_run else expired + duplicates["merged"] + stale["archived"],
+        "duplicate_details": duplicates["details"],
+        "stale_details": stale["details"],
+        "possible_duplicates": possible_duplicates(),
+        "note": "Nothing was changed." if dry_run else "Archived facts stay restorable: amnis restore <id>.",
     }

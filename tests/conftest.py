@@ -1,90 +1,108 @@
-"""Shared fixtures.
+"""Shared fixtures: a throwaway data directory and a deterministic embedder.
 
-Every test runs against a throwaway data directory. This is only possible
-because the layers are lazy singletons now — in 0.1, importing ``amnis``
-constructed a ChromaDB client against the real ``~/amnis/data`` before a test
-could redirect anything.
+The fake embedder hashes words into a fixed-size vector, so texts sharing words
+are similar and the whole vector layer runs for real, without a download.
 """
 
 from __future__ import annotations
 
-import importlib
-import sys
-from pathlib import Path
+import hashlib
+import re
 
+import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from amnis import config as config_module
+from amnis import database, embedding, vectors
+
+SYNONYMS = {"feline": "cat", "kitty": "cat", "automobile": "car", "vehicle": "car", "cats": "cat"}
 
 
-def _reset_all() -> None:
-    from amnis import database
-    from amnis.memory import working
-    from amnis.rag import engine as rag_engine
-    from amnis.wiki import compiler as wiki_compiler
+REAL_BUILD, REAL_SPEC = embedding._build, embedding.spec
 
+
+class FakeEmbedder:
+    dimension = 256
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def embed(self, texts):
+        self.calls.append(list(texts))
+        matrix = np.zeros((len(texts), self.dimension), dtype=np.float32)
+        for row, text in enumerate(texts):
+            for word in re.findall(r"\w+", text.lower()):
+                word = SYNONYMS.get(word, word)
+                matrix[row, int(hashlib.md5(word.encode()).hexdigest(), 16) % self.dimension] += 1.0
+        return matrix
+
+
+def reset() -> None:
+    vectors.backfill.stop()
+    vectors.run_in_background = False
+    vectors.index.reset()
+    vectors.refused.clear()
+    embedding.reset()
     database.reset_engine()
-    rag_engine.reset_engine()
-    wiki_compiler.reset_compiler()
-    working.reset_working_memory()
 
 
-@pytest.fixture()
-def amnis_env(tmp_path, monkeypatch):
-    """Point every path at a temp directory and reset cached singletons."""
-    monkeypatch.setenv("AMNIS_DATA_DIR", str(tmp_path))
-
-    import amnis.config as config_module
-
-    importlib.reload(config_module)
-    fresh = config_module.config
-
-    # Modules captured `config` by value at import time; rebind it so they all
-    # see the temp directory.
-    for name in (
-        "amnis.database",
-        "amnis.rag.keyword",
-        "amnis.rag.engine",
-        "amnis.memory.store",
-        "amnis.memory.episodic",
-        "amnis.memory.pruning",
-        "amnis.memory.consolidation",
-        "amnis.memory.working",
-        "amnis.wiki.compiler",
-    ):
-        module = importlib.import_module(name)
-        if hasattr(module, "config"):
-            monkeypatch.setattr(module, "config", fresh, raising=False)
-
-    from amnis.memory import store
-
-    monkeypatch.setattr(store.memory_index, "_db_path", fresh.keyword_db, raising=False)
-    monkeypatch.setattr(store.memory_index, "_initialised", False, raising=False)
-
-    _reset_all()
-    for directory in (fresh.data_dir, fresh.notes_dir, fresh.wiki_dir, fresh.wiki_facts_dir):
-        directory.mkdir(parents=True, exist_ok=True)
-
-    yield fresh
-
-    _reset_all()
-
-
-@pytest.fixture()
-def no_embeddings(monkeypatch, amnis_env):
-    """Stub the vector layer so tests stay fast and offline.
-
-    sentence-transformers would otherwise download an 80MB model on a cold CI
-    runner, and ChromaDB startup dominates the runtime of every test.
-    """
-    from amnis.memory import store
-    from amnis.rag import engine as rag_engine
-
-    monkeypatch.setattr(store, "_write_wiki_entry", lambda *a, **k: None)
-    monkeypatch.setattr(store, "_semantic_memory_ids", lambda *a, **k: [])
+@pytest.fixture(autouse=True)
+def env(tmp_path, monkeypatch):
+    """Every test gets its own data directory; none can reach the real one."""
+    for name in list(__import__("os").environ):
+        if name.startswith("AMNIS_"):
+            monkeypatch.delenv(name)
+    monkeypatch.chdir(tmp_path)  # a developer's .env must not leak in
+    monkeypatch.setenv("AMNIS_DATA_DIR", str(tmp_path / "data"))
+    reset()
+    settings = config_module.reload()
+    fake = FakeEmbedder()
+    monkeypatch.setattr(embedding, "_build", lambda: fake)
     monkeypatch.setattr(
-        rag_engine,
-        "get_engine",
-        lambda: (_ for _ in ()).throw(rag_engine.RagError("vector layer disabled in tests")),
+        embedding,
+        "spec",
+        lambda: embedding.ModelSpec(
+            "", "", "", "mean", 512, floor=0.2, margin=0.3, similar=0.6, related=0.6, duplicate=0.8
+        ),
     )
-    return amnis_env
+    yield settings
+    reset()
+
+
+@pytest.fixture()
+def fake_embedder():
+    return embedding.get_embedder()
+
+
+@pytest.fixture()
+def offline(monkeypatch):
+    """Embedding fails, as on a machine that never downloaded the model."""
+
+    def fail():
+        raise embedding.EmbeddingError("no network")
+
+    embedding.reset()
+    monkeypatch.setattr(embedding, "_build", fail)
+
+
+@pytest.fixture()
+def note(env):
+    """Write a file into the notes directory."""
+
+    def write(name: str, text: str):
+        path = env.notes_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    return write
+
+
+@pytest.fixture()
+def client():
+    from fastapi.testclient import TestClient
+
+    from amnis.server.web import app
+
+    with TestClient(app, base_url="http://127.0.0.1:8799") as test_client:
+        yield test_client

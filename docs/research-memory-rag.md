@@ -104,155 +104,25 @@ Enterprise deployment faces a "tension of mandates." The **GDPR "Right to be For
 
 ---
 
-## Section 5: Making It Real — Amnis Implementation
+## Section 5: How Amnis Uses This
 
-[This section connects the academic research above to the open-source **Amnis** project (https://github.com/mandoof1/amnis), a three-layer persistent memory system built for MCP-compatible AI agents. Every finding in this report has been translated into production code.]
-
-### 5.1 The CoALA Framework Implemented
-
-The four memory types from the CoALA paper are each represented as a distinct layer with a concrete backend:
-
-| CoALA Memory Type | Amnis Layer | Backend | Implementation |
-|---|---|---|---|
-| **Working Memory** | `amnis/memory/working.py` | In-memory ring buffer + JSON persistence | Slot-based scratchpad with push/get/pop/clear, automatic eviction at capacity (default 20 slots), `flush_to_episodic()` for persisting transient context |
-| **Episodic Memory** | `amnis/memory/episodic.py` | SQLite (`conversation_logs` table) | Timestamped event log with auto-pruning, outcome tracking (success/failure/neutral), structured results field, session-scoped queries |
-| **Semantic Memory** | `amnis/memory/store.py` + `amnis/rag/engine.py` | SQLite (`memory_facts`) + ChromaDB + FTS5 | Categorized facts with importance scoring (1–10), confidence tracking, tags, hybrid RAG search using Reciprocal Rank Fusion |
-| **Procedural Memory** | Wiki Compiler (`amnis/wiki/compiler.py`) | Markdown wiki pages | Auto-generated structured knowledge pages cross-referenced across all three layers |
-
-### 5.2 RAG Research Applied
-
-**Hybrid Search with RRF (Section 2.2, Section 3.3):**
-The `amnis/rag/engine.py` implements full hybrid search combining:
-- **Semantic leg** — ChromaDB vector search using all-MiniLM-L6-v2 embeddings (cosine similarity)
-- **Keyword leg** — SQLite FTS5 full-text search (tokenized, stemmed, stopword-filtered)
-- **Fusion** — Reciprocal Rank Fusion with k=60, where each chunk must rank well in *both* legs to score highly. This directly implements the RRF technique cited in Section 3.3.
-
-```python
-# RRF score for each chunk across N search methods
-rrf_score(chunk, methods) = sum(1 / (k + rank_method(chunk)) for method in methods)
-```
-
-**Heading-Aware Chunking (Section 2.2, Section 3.3):**
-During document ingestion, chunks respect H1–H6 boundaries rather than blindly splitting at N characters. This preserves document structure and prevents sections from being merged or split mid-paragraph. Configurable via `chunk_size`, `chunk_overlap`, and `heading_level` settings.
-
-**Metadata Filtering:**
-Both `amnis_search` and `amnis_hybrid_search` support optional `where` metadata filters, enabling scoped retrieval (e.g., `{"source": {"$contains": "memory"}}`).
-
-### 5.3 Agent Memory Research Applied
-
-**Memory Consolidation (Section 3.1, Section 2.3):**
-The `amnis/memory/consolidation.py` module runs as a background pipeline:
-1. Scans recent conversation logs for assistant utterances that read as durable statements about the user
-   (declarative "you prefer / you use / your X is" patterns, with advice, questions, list items and code rejected)
-2. Extracts structured `MemoryFact` records with computed importance scores
-3. Contradiction detection via polarity scoring — facts with opposite sentiment on the same topic are flagged and both have confidence reduced
-4. Semantic dedup via cosine similarity — near-identical facts are merged (longer/more specific version wins, importance boosted)
-5. **Reflection hierarchy** — observation facts are clustered by embedding similarity (>0.75 cosine), and each cluster generates a `category="theme"` mid-level belief. This directly implements the Stanford 2023 Generative Agents finding that "removal of reflection broke emergent behaviors" (Section 3.1).
-
-**Reflection Pipeline:**
-```
-Raw observations → Embedding clustering → Theme synthesis → Storage as `theme` facts
-```
-- Up to 5 theme clusters per run
-- Existing themes are reinforced (confidence +0.05, importance +1) rather than duplicated
-- Themes carry cross-references to source observations
-
-**Memory Pruning and Decay (Section 3.3, Section 4.3):**
-The `amnis/memory/pruning.py` module provides automated memory lifecycle management:
-- **Confidence decay**: Confidence of unaccessed auto-extracted facts decays by 0.98^days_since_last_access, mimicking biological forgetting
-- **Staleness cleanup**: Facts older than `retention_days` (configurable, default 180) are removed
-- **Low-importance pruning**: Facts below `min_importance_threshold` are discarded
-- **Near-duplicate detection**: Facts with cosine similarity >0.92 are merged
-
-### 5.4 Working Memory (CoALA)
-
-The `amnis/memory/working.py` module implements the CoALA working memory concept as a lightweight in-memory ring buffer:
-- **Slot-based** — named slots for different types of working context (current query, retrieved chunks, reasoning steps)
-- **Capacity-limited** — configurable `max_slots` (default 20), oldest slot evicted on overflow
-- **Crash-resilient** — JSON persistence to disk, auto-restored on restart
-- **Episodic flush** — `flush_to_episodic()` moves all working memory content into the episodic log for traceability
-- **Priority eviction** — `evict_lowest_priority()` removes the oldest slot explicitly
-
-### 5.5 Lightweight by Design
-
-Amnis is designed to run in <200MB RAM (embedding model included) and keep its data directory under 10MB for typical usage:
-
-| Component | Storage |
+| Idea | In Amnis |
 |---|---|
-| Memory facts (SQLite) | ~100 KB per 1,000 facts |
-| Episodic logs (SQLite) | ~50 KB per 1,000 episodes |
-| ChromaDB vectors | ~2 MB per 500 indexed chunks |
-| FTS5 keyword index | ~1 MB per 500 indexed chunks |
-| Wiki pages (markdown) | ~200 KB per 50 compiled pages |
-| **Typical total** | **~5.9 MB** |
+| Semantic memory (CoALA) | Facts with importance, confidence, and history: `memory/store.py` |
+| Episodic memory (CoALA) | Conversation turns with session, outcome, and date: `memory/episodic.py` |
+| Procedural memory (CoALA) | Facts of category `procedure`, and wiki pages: `wiki/compiler.py` |
+| Working memory (CoALA) | The agent's own context, filled by `context.py`; a scratchpad for library users in `memory/working.py` |
+| Hybrid retrieval | Embeddings and BM25 with score fusion: `retrieval.py` |
+| Reflection (Generative Agents) | Themes over clusters of related facts, written by a language model if one is configured: `memory/consolidation.py` |
+| Forgetting | Confidence decay and archiving, reversible: `memory/pruning.py` |
+| Bi-temporal facts | When a fact was recorded, and from when to when it was true; `as_of` queries |
+| Self-editing memory | The agent decides what to add, supersede, correct, and forget, helped by a list of similar facts |
 
-Zero new dependencies beyond the original install set (no new LLM integrations, no additional vector databases, no heavy frameworks).
+Graph-based multi-hop retrieval and scheduled "sleep-time" consolidation are not implemented. A timer that runs
+`amnis consolidate` comes close to the latter.
 
-### 5.6 Architectural Map
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                       Amnis Core                                  │
-│                                                                   │
-│  ┌──────────────┐   ┌──────────────┐   ┌──────────────────┐      │
-│  │  WORKING     │   │  EPISODIC    │   │  SEMANTIC        │      │
-│  │  (ring buf)  │   │  (SQLite)    │   │  (SQLite + RAG)  │      │
-│  │              │   │              │   │                  │      │
-│  │  push/pop    │   │  log_episode │   │  MemoryFacts     │      │
-│  │  get/clear   │   │  recall      │   │  + ChromaDB      │      │
-│  │  flush       │   │  outcome     │   │  + FTS5          │      │
-│  │  evict       │   │  auto-prune  │   │  + RRF hybrid    │      │
-│  └──────┬───────┘   └──────┬───────┘   └────────┬─────────┘      │
-│         │                  │                     │                │
-│         └──────────────────┼─────────────────────┘                │
-│                            │                                      │
-│         Consolidation Pipeline (amnis/memory/consolidation.py)    │
-│         ┌────────────────────────────────────────────────────┐    │
-│         │  Extract → Dedup → Contradiction Check → Reflect   │    │
-│         └──────────────────────┬─────────────────────────────┘    │
-│                                │                                  │
-│         Pruning Pipeline (amnis/memory/pruning.py)               │
-│         ┌────────────────────────────────────────────────────┐    │
-│         │  Decay → Stale → Low-importance → Near-duplicate   │    │
-│         └──────────────────────┬─────────────────────────────┘    │
-│                                │                                  │
-└────────────────────────────────┼──────────────────────────────────┘
-                                 │
-                    ┌────────────┴────────────┐
-                    │    MCP Server (stdio)    │
-                    │    18+ tools             │
-                    └────────────┬────────────┘
-                                 │
-                    ┌────────────┴────────────┐
-                    │   Hermes / Claude /      │
-                    │   Any MCP Client         │
-                    └─────────────────────────┘
-```
-
-### 5.7 Key Files
-
-| File | Purpose | Research Reference |
-|---|---|---|
-| `amnis/memory/working.py` | Working memory ring buffer | CoALA Working Memory |
-| `amnis/memory/episodic.py` | Episodic event log with outcome tracking | CoALA Episodic, arXiv 2502.06975 |
-| `amnis/memory/consolidation.py` | Fact extraction, dedup, contradiction, reflection | Stanford 2023 Generative Agents, CoALA consolidation |
-| `amnis/memory/pruning.py` | Decay, stale, low-importance cleanup | Section 3.3, exponential decay factor |
-| `amnis/memory/store.py` | Memory fact CRUD with importance + confidence | Semantic memory store |
-| `amnis/rag/engine.py` | Hybrid RAG with RRF + heading-aware chunking | Section 2.2, RRF technique |
-| `amnis/database.py` | SQLite schema for all three layers | — |
-| `amnis/server/mcp.py` | 18-tool MCP server interface | Agent integration protocol |
-| `amnis/config.py` | Pydantic-settings configuration | — |
-| `amnis/wiki/compiler.py` | Karpathy-style compiled wiki | LLM Wiki approach (Section 2.1) |
-
-### 5.8 What's Next
-
-The research identifies several frontiers Amnis has not yet explored:
-
-- **Graph-based memory** — Section 4.2 highlights GraphRAG's advantage for multi-hop reasoning. A future layer could add temporal knowledge graph relationships between facts.
-- **Sleep-time computation** — Section 4.3 describes agents reorganizing memories during idle cycles. Amnis's consolidation/pruning pipeline currently runs on-demand, not automatically scheduled.
-- **Bi-temporal modeling** — Section 4.2's "when events happened vs. when learned" distinction is captured implicitly (timestamps on facts) but not explicitly modeled.
-- **Self-editing memory** — Section 2.3's vision of agents calling ADD/UPDATE/DELETE/SKIP via tool calls (à la Letta) is a natural extension of the current MCP interface.
+[architecture.md](architecture.md) describes the implementation.
 
 ---
 
-*This report was generated by NotebookLM from 44 research sources and augmented with implementation documentation from the Amnis project (commit e70c7f9). The research-informed MoA upgrade to Amnis was completed on 2026-06-16, implementing all eight synthesized improvements derived from the source material.*
+*Sections 1 to 4 were generated by NotebookLM from 44 research sources.*

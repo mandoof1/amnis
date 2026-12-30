@@ -1,502 +1,258 @@
 # Amnis ☀️
 
-**Persistent Memory + RAG + Wiki Compilation for AI Agents**
+**Long-term memory for AI agents: facts, documents, and a compiled wiki in one local SQLite file.**
 
-Amnis is a three-layer memory system that gives AI agents long-term, structured knowledge across sessions. It plugs into any MCP-compatible client (Hermes, Claude, etc.) and provides a self-hosted web dashboard for visualization.
+Language models start every conversation from zero. Amnis is an [MCP](https://modelcontextprotocol.io/) server that
+gives any agent (Hermes, Claude, and others) a memory that lasts, plus a dashboard for you to see and correct what it
+knows. It runs on the CPU, needs no API key, and sends nothing anywhere.
 
----
+![Amnis dashboard](assets/screenshots/dashboard.png)
 
-## Why Amnis?
+## What it does
 
-LLMs are stateless. Every conversation starts from zero. Amnis fixes that by adding:
+- **Remembers facts** with category, importance, tags, and dates. A fact that stops being true is *superseded*, not
+  overwritten: recall returns the current one, `as_of` returns what was true then.
+- **Searches your notes** by meaning and by keyword together, and reads around a hit.
+- **Logs conversations** and distils them into facts, reading each turn once.
+- **Compiles a wiki** from notes and facts: one page per topic, rebuilt only when its material changes.
+- **Hands an agent the right context** in one call, within a token budget.
+- **Never deletes behind your back.** Clean-up archives; facts are erased only by `forget` and `purge`, logged turns only
+  by `episodic-prune`.
 
-| Layer | Purpose | Backend |
-|-------|---------|---------|
-| **Memory Store** | Persistent facts, preferences, events with categories, importance, tags | SQLite |
-| **RAG Engine** | Hybrid search over local documents (markdown notes, code, plain text) | ChromaDB + sentence-transformers + FTS5 |
-| **Wiki Compiler** | Karpathy-style structured knowledge pages auto-generated from all sources | Markdown + cross-refs |
+## Quick start
 
-Together, these create a **personal knowledge graph** that grows smarter over time.
-
----
-
-## Features
-
-- **Hybrid RAG search** — Reciprocal Rank Fusion (RRF) blending semantic (ChromaDB) + keyword (FTS5) results for precision
-- **Heading-aware chunking** — Respects H1–H6 boundaries so sections stay intact
-- **Episodic memory** — Chronological event log with auto-pruning, outcome tracking, and per-episode importance
-- **Reflection hierarchy** — Observations auto-clustered into mid-level themes (Stanford Generative Agents paper)
-- **Working memory** — In-memory ring buffer for agent scratchpad, with JSON persistence and episodic flush
-- **Pruning pipeline** — Low-importance, stale, and near-duplicate fact cleanup with confidence decay (0.98^days)
-- **Contradiction detection** — Polarity-based flagging of conflicting facts
-- **Semantic dedup** — Cosine-similarity merging of near-identical memories
-- **Web UI** — Dashboard, interactive knowledge graph, memory browser, wiki viewer
-- **MCP server** — 18+ tools for agent integration
-
----
-
-## Research Foundation
-
-Amnis is built on published research across cognitive architectures, generative agents, information retrieval, and episodic memory. Every layer maps to a specific paper or finding.
-
-### CoALA Framework (Princeton 2023)
-
-The [Cognitive Architectures for Language Agents](https://arxiv.org/abs/2309.02427) paper defines four memory types for AI agents. Amnis implements all four as concrete backends:
-
-| CoALA Memory Type | Amnis Implementation | Backend |
-|---|---|---|
-| **Working Memory** — agent's scratchpad for current context | `amnis/memory/working.py` — ring buffer with push/get/pop/clear, JSON persistence, automatic eviction at 20 slots, `flush_to_episodic()` for persisting transient context | In-memory + JSON file |
-| **Episodic Memory** — autobiographical recall of past interactions | `amnis/memory/episodic.py` — timestamped event log with outcome tracking (success/failure/neutral), structured results, session-scoped queries, auto-pruning | SQLite (`conversation_logs`) |
-| **Semantic Memory** — facts, preferences, domain knowledge | `amnis/memory/store.py` + `amnis/rag/engine.py` — categorized facts with importance scoring (1–10), confidence tracking, tags, hybrid RAG search using Reciprocal Rank Fusion | SQLite (`memory_facts`) + ChromaDB + FTS5 |
-| **Procedural Memory** — how to act, workflows, tool selection | Wiki Compiler (`amnis/wiki/compiler.py`) — auto-generated structured knowledge pages cross-referenced across all three layers | Markdown wiki |
-
-### Generative Agents (Stanford 2023)
-
-The Stanford paper on [Generative Agents: Interactive Simulacra of Human Behavior](https://arxiv.org/abs/2304.03442) found that **removing reflection broke emergent behaviors** — agents stopped forming high-level beliefs from raw observations. Amnis implements a reflection hierarchy in `amnis/memory/consolidation.py`:
-
-```
-Raw observations → Embedding clustering (cosine >0.75) → Theme synthesis → Stored as `theme` facts
-```
-
-- Up to 5 theme clusters per consolidation run
-- Existing themes are reinforced (confidence +0.05, importance +1) rather than duplicated
-- Themes carry cross-references to source observations for full traceability
-
-### Episodic Memory (arXiv 2024)
-
-The [Episodic Memory is the Missing Piece for Long-Term LLM Agents](https://arxiv.org/abs/2502.06975) paper identifies five required properties for episodic memory. Amnis meets all five:
-
-| Property | Amnis Implementation |
-|---|---|
-| Long-term storage | SQLite persistence across sessions with configurable retention (default 180 days) |
-| Explicit reasoning | `amnis_episodic_recall` MCP tool returns structured episodes with summaries, topics, and outcome |
-| Single-shot learning | Each `log_episode()` call encodes a unique experience from one exposure |
-| Instance-specific content | Every episode captures full role + content + timestamp + outcome |
-| Contextual relations | Episodes are bound to `session_id`, ranked by importance, filterable by outcome |
-
-### Hybrid Search with RRF
-
-Amnis uses **Reciprocal Rank Fusion** (k=60) to blend semantic search (ChromaDB cosine similarity) with keyword search (SQLite FTS5 full-text search). This technique, widely cited in the RAG literature, ensures chunks must rank well in **both** methods to score highly:
-
-```
-rrf_score(chunk) = 1/(60 + rank_semantic) + 1/(60 + rank_keyword)
-```
-
-Combined with **heading-aware chunking** (respects H1–H6 boundaries, configurable via `chunk_size`/`chunk_overlap`), this preserves document structure during ingestion — sections stay intact rather than being split mid-paragraph.
-
-### Memory Consolidation Pipeline
-
-Inspired by the Mem0/Letta agent memory frameworks and the Generative Agents consolidation process, Amnis runs a background pipeline at `amnis/memory/consolidation.py`:
-
-1. **Extract** — scan recent conversation logs, extract structured `MemoryFact` records with computed importance scores
-2. **Contradiction detection** — polarity scoring flags facts with opposite sentiment on the same topic, confidence is reduced on both
-3. **Semantic dedup** — cosine similarity >0.9 merges near-identical facts (longer/more specific version wins)
-4. **Reflect** — cluster observations into theme-level beliefs (Stanford finding)
-5. **Prune** — decay confidence by 0.98^days since last access, remove stale/low-importance/near-duplicate facts at `amnis/memory/pruning.py`
-
-### Disk Impact
-
-All of this runs in **~5.9 MB** for a typical setup (242 memories + 425 RAG chunks + 32 wiki pages). Zero new dependencies beyond ChromaDB, sentence-transformers, and SQLite.
-
-```
-Memory facts (SQLite)      ~100 KB / 1,000 facts
-Episodic logs (SQLite)      ~50 KB / 1,000 episodes
-ChromaDB vectors           ~2 MB / 500 chunks
-FTS5 keyword index         ~1 MB / 500 chunks
-Wiki pages (markdown)     ~200 KB / 50 pages
-```
-
----
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                      Amnis Core                              │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────────┐   │
-│  │   Memory     │  │    RAG       │  │     Wiki         │   │
-│  │   Store      │  │   Engine     │  │   Compiler       │   │
-│  │  (SQLite)    │  │ (ChromaDB    │  │   (Markdown)     │   │
-│  │              │  │  + FTS5)     │  │                  │   │
-│  └──────┬───────┘  └──────┬───────┘  └────────┬─────────┘   │
-│         │                 │                   │              │
-└─────────┼─────────────────┼───────────────────┼──────────────┘
-          │                 │                   │
-          ▼                 ▼                   ▼
-┌─────────────────────────────────────────────────────────────┐
-│                    MCP Server (stdio)                        │
-│  18+ tools: remember, recall, forget, search, hybrid-search,│
-│  episodic-log, episodic-recall, prune, consolidate,         │
-│  compile-wiki, wiki_query, status, ...                      │
-└─────────────────────────────────────────────────────────────┘
-                              ▲
-                              │ MCP / HTTP
-              ┌───────────────┼───────────────┐
-              ▼               ▼               ▼
-       ┌──────────┐    ┌───────────┐   ┌──────────┐
-       │  Hermes  │    │  Web UI   │   │  Other   │
-       │  Agent   │    │ (port     │   │  MCP     │
-       │          │    │  8799)    │   │  Clients │
-       └──────────┘    └───────────┘   └──────────┘
-```
-
----
-
-## Quick Start
-
-### Prerequisites
-- Python 3.11+
-- ~2GB RAM for embedding model (all-MiniLM-L6-v2, 33MB)
-
-### Install
+Python 3.11 or newer.
 
 ```bash
 git clone https://github.com/mandoof1/amnis.git
 cd amnis
-
 python3 -m venv env
 source env/bin/activate          # fish: source env/bin/activate.fish
 pip install -e .
 
-# For the test suite and linter:
-pip install -e ".[dev]"
+amnis init                       # create the data directory, index notes, compile the wiki
+amnis remember "I prefer dark mode in every editor" -c preference -i 8
+amnis recall "what theme do I like"
+amnis web                        # http://127.0.0.1:8799
 ```
 
-This installs an `amnis` command on your PATH. `python -m amnis ...` works
-identically everywhere below.
+The first search downloads the embedding model (34 MB) from Hugging Face. Without a network everything still works
+by keyword, and catches up later.
 
-### Initialize & Run
+### Connect an agent
 
-```bash
-amnis init            # create data dirs, index notes, compile the wiki
-amnis status          # health and size of every layer
-amnis server          # MCP stdio server (this is also the default)
-amnis web             # dashboard on http://127.0.0.1:8799/
+Point your MCP client at the `amnis` command inside the environment. Most clients use this form:
+
+```json
+{"mcpServers": {"amnis": {"command": "/path/to/amnis/env/bin/amnis", "args": ["server"]}}}
 ```
 
-### Upgrading from 0.1
-
-0.1 had no keyword index for memories, so recall fell back to a substring
-match. Build the index once:
-
-```bash
-amnis reindex
-```
-
-The database schema migrates itself on first run — two columns are added and
-the missing indexes are created in place. Nothing is dropped or rewritten.
-
----
-
----
-
-## CLI Commands
-
-| Command | Description |
-|---------|-------------|
-| `init` | Create data dirs, index notes, compile the wiki |
-| `server` | Run the MCP stdio server (default when no command is given) |
-| `web [--host H] [--port P]` | Run the dashboard |
-| `remember "fact" [-c CATEGORY] [-i 1-10] [-t a,b] [--context X]` | Store a memory |
-| `recall ["query"] [-c CATEGORY] [-n N] [-m MIN] [-t a,b] [--no-semantic]` | Retrieve memories |
-| `forget <memory_id>` | Delete a memory and everything derived from it |
-| `search "query" [-n N] [--mode hybrid\|semantic\|keyword]` | Search indexed documents |
-| `index <path> [--origin note\|wiki\|memory\|compiled]` | Index a single file |
-| `index-notes` | Index everything under the notes directory |
-| `index-wiki` | Index the wiki directory |
-| `reindex` | Rebuild the memory keyword index |
-| `compile-wiki [topic ...]` | Build wiki pages |
-| `wiki-query "question"` | Ask the wiki a question |
-| `wiki-lint` | Report stale, sourceless, and duplicate pages (exit 1 if any) |
-| `consolidate` | Extract facts from recent logs, then reflect |
-| `prune [--dry-run]` | Decay, deduplicate, and prune the memory store |
-| `episodic-log <session> <role> <content>` | Log a conversation turn |
-| `episodic-recall [--session-id S] [--topic T] [--role R] [-n N]` | Retrieve episodes |
-| `episodic-prune [--days N]` | Drop episodes past the retention window |
-| `status` | Show memory/RAG/wiki/episodic stats |
-
-Every command accepts `--json` for machine-readable output.
-
----
-
-## MCP Tools (for Hermes, Claude, etc.)
-
-Configure in your MCP client's config (Hermes `config.yaml` shown):
+Hermes (`config.yaml`):
 
 ```yaml
 mcp_servers:
   amnis:
-    command: /path/to/amnis/env/bin/python
-    args: ["-m", "amnis.server.mcp"]
+    command: /path/to/amnis/env/bin/amnis
+    args: ["server"]
 ```
 
-All 23 tools generate their JSON Schema from Python type hints, so a tool's
-signature and its advertised schema cannot drift apart.
+The server tells the agent when to use it. For more guidance, install the skill in
+[`skills/amnis-skill`](skills/amnis-skill/SKILL.md).
 
-### Memory Tools
+For clients that connect over HTTP, run `amnis server --http` and use `http://127.0.0.1:8798/mcp`.
 
-| Tool | Description |
-|------|-------------|
-| `amnis_remember` | Store a fact with category, importance (1-10), tags |
-| `amnis_recall` | Recall memories by meaning and keyword |
-| `amnis_update_memory` | Edit a memory in place, keeping its ID and history |
-| `amnis_forget` | Delete a memory and its wiki mirror and vectors |
-| `amnis_memory_stats` | Totals, category breakdown, average importance |
-| `amnis_consolidate` | Extract facts from conversation logs, then reflect |
-| `amnis_reindex_memories` | Rebuild the memory keyword index |
-| `amnis_prune_memory` | Cleanup pipeline (decay, stale, duplicates); `dry_run` supported |
+## How well it retrieves
 
-### Search Tools
+[LoCoMo](https://github.com/snap-research/locomo) holds ten long conversations and 1,535 answerable questions
+annotated with the turns that answer them. Every turn becomes one memory; recall then has to find the right ones among
+370 to 690. No language model is involved, so this measures retrieval, not question answering.
 
-| Tool | Description |
-|------|-------------|
-| `amnis_search` | Semantic search, with an optional metadata filter |
-| `amnis_hybrid_search` | RRF fusion of semantic and FTS5 keyword search |
-| `amnis_index_file` | Add one file to the vector store |
-| `amnis_index_notes` | Index the whole notes directory |
-| `amnis_rag_stats` | Chunk count, source count, embedding model |
-| `amnis_list_sources` | List indexed documents, filterable by origin |
+| | Recall@5 | Recall@10 | MRR@10 |
+|---|---|---|---|
+| Amnis 0.2 | 7.4% | 8.4% | 6.7% |
+| Amnis 0.3, keywords only | 54.6% | 62.5% | 47.1% |
+| **Amnis 0.3** | **65.2%** | **72.7%** | **56.7%** |
 
-### Episodic Tools
+0.2 scored low because of a bug: it discarded most good matches before ranking them. The fusion weight was chosen on
+the first five conversations; on the other five Recall@10 is 71.3%, against 74.1% on the first. Reproduce with
+`python benchmarks/locomo.py`.
 
-| Tool | Description |
-|------|-------------|
-| `amnis_episodic_log` | Log a turn, auto-extracting topics and a summary |
-| `amnis_episodic_recall` | Retrieve episodes by session, topic, or role |
-| `amnis_episodic_stats` | Episode count, session count, date range |
-| `amnis_episodic_prune` | Drop episodes past the retention window |
+Recall takes a median of 12 ms with 1,000 facts, 46 ms with 10,000, and 143 ms with 50,000 on a desktop CPU
+(`python benchmarks/scale.py`), using between 170 and 420 MB of memory.
 
-### Wiki Tools
+## MCP tools
 
-| Tool | Description |
-|------|-------------|
-| `amnis_compile_wiki` | Build wiki pages from notes and memory |
-| `amnis_wiki_query` | Ask the wiki a question |
-| `amnis_wiki_lint` | Find stale pages, missing sources, duplicate titles |
-| `amnis_wiki_stats` | Page count, distinct source count, last compile |
+`AMNIS_TOOLS=core` advertises only the first group: 9 tools instead of 20, about 2,300 tokens of agent context instead
+of 3,700.
 
-### System Tools
+| Core tool | Purpose |
+|---|---|
+| `amnis_context` | Everything relevant to a topic in one block, or a profile of the user |
+| `amnis_remember` | Store a fact; `supersedes` replaces outdated ones |
+| `amnis_recall` | Find facts by meaning and keyword, now or `as_of` a date |
+| `amnis_update_memory` | Correct a fact in place |
+| `amnis_forget` | Erase a fact and its history |
+| `amnis_search` | Search documents: hybrid, semantic, or keyword |
+| `amnis_read_document` | Read around a passage |
+| `amnis_episodic_log` | Log a conversation turn |
+| `amnis_status` | Health and size of every layer |
 
-| Tool | Description |
-|------|-------------|
-| `amnis_status` | Health of all layers; reports `degraded` per-layer rather than failing |
+| Further tool | Purpose |
+|---|---|
+| `amnis_episodic_recall` | Find earlier turns by meaning, session, topic, speaker, or date |
+| `amnis_memory_history` | Earlier versions of a fact |
+| `amnis_restore_memory` | Bring back an archived fact or an earlier version |
+| `amnis_consolidate` | Distil logged turns into facts |
+| `amnis_prune_memory` | Archive expired, repeated, and stale facts, and list similar ones; previews by default |
+| `amnis_index_file` | Index one file |
+| `amnis_index_notes` | Bring the notes index up to date |
+| `amnis_list_sources` | List indexed documents |
+| `amnis_compile_wiki` | Build wiki pages |
+| `amnis_wiki_query` | Find the pages that cover a question |
+| `amnis_wiki_lint` | Find outdated pages, lost sources, and duplicate titles |
 
----
+## Command line
 
-## Web UI
+Every command accepts `--json`; `amnis <command> --help` lists its options.
 
-```
-http://127.0.0.1:8799/
-```
+| Command | Purpose |
+|---|---|
+| `init` | Create the data directories, index notes, compile the wiki |
+| `status` | Health and size of every layer |
+| `doctor [--fix]` | Check that every index agrees with the data, and rebuild what does not |
+| `server [--http]` | Run the MCP server (the default) |
+| `web [--host H] [--port P]` | Run the dashboard |
+| `remember "fact" [-c CATEGORY] [-i 1-10] [-t a,b] [--supersedes ID]` | Store a fact |
+| `recall ["query"] [--as-of DATE] [--all]` | Find facts |
+| `update ID [--fact …]` | Correct a fact |
+| `forget ID` | Erase a fact and its history, or one logged turn, and list what else says the same |
+| `history ID` | Earlier versions of a fact |
+| `restore ID [--revision N]` | Bring back an archived fact or an earlier version |
+| `context ["topic"] [--max-tokens N]` | Print a context block for an agent |
+| `search "query" [--mode hybrid\|semantic\|keyword] [--path FOLDER]` | Search documents |
+| `index PATH` | Index one file |
+| `unindex PATH` | Drop a file, or everything below a folder, from the index |
+| `index-notes` | Bring the index up to date with the notes directories |
+| `index-wiki` | Index hand-written pages in the wiki directory |
+| `watch [--interval S]` | Keep the notes index up to date until stopped |
+| `reindex [--force]` | Embed everything that has no vector yet, or everything |
+| `compile-wiki [topic …] [--force]` | Build wiki pages |
+| `wiki-query "question"` | Find the pages that cover a question |
+| `wiki-lint` | List pages that need attention (exit 1 if any) |
+| `wiki-delete PAGE` | Delete a compiled page and its file |
+| `consolidate` | Distil logged turns into facts |
+| `prune [--dry-run]` | Archive expired, repeated, and stale facts, and list similar ones |
+| `purge --yes [--days N]` | Erase archived facts for good |
+| `episodic-log SESSION ROLE TEXT` | Log a turn (`-` reads standard input) |
+| `episodic-recall ["query"]` | Find logged turns |
+| `episodic-prune [--days N]` | Delete turns past the retention window or the session limit |
+| `graph [--format graphml] [-o FILE]` | Export the knowledge graph |
+| `export [-o FILE]` | Write facts and turns as JSON lines, without the edit history (`backup` has it) |
+| `import FILE` | Read an export; what already exists is skipped |
+| `backup [-o FILE]` | Copy the live database to a single file |
+| `restore-backup FILE` | Replace the live database with a backup, keeping a copy of what was there |
 
-**Seven views:**
+## Dashboard
 
-- **◈ Dashboard** — live stats per layer, recent memories, category distribution
-- **✦ Memories** — browse, search, filter; edit in place without losing IDs
-- **⌕ Search** — hybrid / semantic / keyword search with the real ranking signal shown
-- **⬡ Graph** — knowledge graph of memories, wiki pages, and documents
-- **▤ Wiki** — page list plus a rendered markdown viewer with working `[[wiki links]]`
-- **◷ Episodes** — logged conversation turns, filterable by session and topic
-- **⚙ Maintenance** — consolidate, prune (with a dry-run preview), reindex
+![Knowledge graph](assets/screenshots/graph.png)
 
-Keyboard: `Ctrl/Cmd+K` command palette, `1`–`7` to switch views, `n` new memory,
-`/` jump to search, `r` refresh.
+`amnis web` serves seven views: dashboard, memories (with history and restore), document search, graph, wiki,
+episodes, and maintenance. `Ctrl K` opens the command palette, `1` to `7` switch views, `n` adds a memory, `/`
+searches.
 
-The dashboard is a **single self-contained HTML file** — no CDN scripts, no
-webfonts, no outbound requests of any kind. The graph is a small canvas force
-simulation rather than a 490 KB third-party bundle, and it cools to zero CPU
-once laid out. Light, dark, and system themes.
+It is a single HTML file without external scripts, fonts, or requests.
 
----
-
-## Data Layout
-
-```
-~/amnis/
-├── data/                   # or $AMNIS_DATA_DIR
-│   ├── memory.db           # SQLite: facts, wiki pages, documents, episodes
-│   ├── keyword.db          # SQLite FTS5: chunk + memory keyword indexes
-│   ├── chroma/             # ChromaDB vector embeddings
-│   ├── notes/              # Your source documents (indexed)
-│   ├── wiki/               # Compiled .md wiki pages
-│   │   └── facts/          # One .md mirror per stored memory
-│   └── working_memory.json # Working-memory scratchpad
-├── env/                    # Python environment
-└── .env                    # Optional: AMNIS_* overrides
-```
-
-All data is **local-first**. Nothing leaves your machine.
-
----
-
-## Configuration
-
-Every setting is an environment variable prefixed `AMNIS_`, or a line in a
-`.env` file in the working directory. All are optional.
-
-```bash
-# Paths — everything else derives from AMNIS_DATA_DIR unless set explicitly
-export AMNIS_DATA_DIR=~/custom/amnis/data
-export AMNIS_NOTES_DIR=~/Documents/Notes      # default: $AMNIS_DATA_DIR/notes
-export AMNIS_WIKI_DIR=~/custom/wiki           # default: $AMNIS_DATA_DIR/wiki
-
-# Retrieval
-export AMNIS_EMBEDDING_MODEL=all-MiniLM-L6-v2
-export AMNIS_CHUNK_SIZE=512
-export AMNIS_CHUNK_OVERLAP=64                 # must be < chunk_size
-export AMNIS_RRF_K=60
-
-# Memory behaviour
-export AMNIS_IMPORTANCE_KEYWORDS='["rust","kubernetes"]'   # +1 importance
-export AMNIS_DEDUP_SIMILARITY_THRESHOLD=0.85
-export AMNIS_CONFIDENCE_DECAY_RATE=0.98
-export AMNIS_PRUNE_UNACCESSED_DAYS=60
-
-# Server
-export AMNIS_HOST=127.0.0.1
-export AMNIS_PORT=8799
-export AMNIS_API_TOKEN=...                    # require X-Amnis-Token on writes
-export AMNIS_ALLOW_INDEX_OUTSIDE_NOTES=false  # confine /api/index-file
-```
-
-`amnis status` lists any `AMNIS_*` variable that no setting consumes, so a
-typo surfaces instead of being silently ignored.
-
-There is no `config.yaml`; `amnis/config.py` is the single source of truth
-for the schema.
-
-### Security note
-
-The dashboard binds to `127.0.0.1` and its read endpoints are unauthenticated.
-If you expose it beyond localhost, set `AMNIS_API_TOKEN` — every mutating
-endpoint then requires a matching `X-Amnis-Token` header. `/api/index-file`
-refuses paths outside the notes and wiki directories unless you opt out.
-
----
-
-## Systemd Service (Auto-start on Linux)
-
-Create `~/.config/systemd/user/amnis-web.service`:
+To start it with your session, create `~/.config/systemd/user/amnis-web.service`:
 
 ```ini
 [Unit]
-Description=Amnis web dashboard
-After=network.target
+Description=Amnis dashboard
 
 [Service]
-Type=simple
-ExecStart=%h/amnis/env/bin/python -m amnis web
-WorkingDirectory=%h/amnis
+ExecStart=%h/amnis/env/bin/amnis web
 Restart=on-failure
-RestartSec=5
 
 [Install]
 WantedBy=default.target
 ```
 
-```bash
-systemctl --user daemon-reload
-systemctl --user enable --now amnis-web
-systemctl --user status amnis-web
+and run `systemctl --user enable --now amnis-web`.
+
+## Configuration
+
+Settings are environment variables, or lines in `~/amnis/data/.env`. These matter most:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AMNIS_DATA_DIR` | `~/amnis/data` | Where everything lives |
+| `AMNIS_NOTES_DIR` | `<data>/notes` | Documents to index |
+| `AMNIS_EXTRA_NOTES_DIRS` | `[]` | More of them: `'["~/vault"]'` |
+| `AMNIS_EMBEDDING_MODEL` | `snowflake-arctic-embed-s` | `multilingual-e5-small` for other languages than English |
+| `AMNIS_LLM_URL` | | An OpenAI-compatible server, for better consolidation and wiki prose |
+| `AMNIS_TOOLS` | `full` | `core` for fewer tools |
+| `AMNIS_API_TOKEN` | | Required on every request when set |
+
+[docs/configuration.md](docs/configuration.md) lists all of them.
+
+## Security
+
+- Both servers listen on localhost only, and refuse any other address unless a token is set.
+- Web pages you visit cannot reach them: requests from other origins and unknown host names are rejected.
+- With `AMNIS_API_TOKEN` set, reads need the token as well as writes, in an `X-Amnis-Token` or bearer header.
+- Over HTTP, only files inside the notes and wiki directories can be indexed.
+- A `.env` file in the directory an agent happens to work in is ignored, so a cloned repository cannot redirect Amnis.
+- Everything Amnis writes is readable by your user only. It is not encrypted.
+- `forget` erases a fact, its history, its markdown file, and the wiki pages built from it, and overwrites the text in
+  the database file. It then lists what else says, or may say, the same: conversation turns, your notes, other facts,
+  and old copies of the database in the data directory. `forget` with the id of a turn erases that too. Backups and
+  exports kept elsewhere are yours to delete.
+- Stored text can come from anywhere. Amnis tells agents to treat it as data, but cannot enforce that.
+
+## Where things are
+
+```
+~/amnis/data/
+├── memory.db        # facts, history, documents, wiki, episodes, both search indexes
+├── notes/           # your documents
+└── wiki/            # compiled pages, next to any you write yourself
+    └── facts/       # one markdown file per fact
 ```
 
-`%h` expands to your home directory, so the unit is not user-specific.
+`memory.db` is the only source of truth. Copy it with `amnis backup` and bring a copy back with
+`amnis restore-backup`, not with `cp`: recent changes are in `memory.db-wal` beside it, and SQLite would apply an old
+one to a new file. Pages you write or edit in `wiki/` are never overwritten. [docs/architecture.md](docs/architecture.md) explains how it fits together.
 
----
+## Upgrading from 0.1 or 0.2
+
+```bash
+git pull && pip install -e .
+amnis status        # upgrades the database, keeping a copy as memory.db.pre-0.3.bak
+amnis reindex       # embeds everything with the new model
+```
+
+Stop running servers first, so that old and new code do not share the database. If your settings are in a `.env` in the
+directory you start Amnis from, move them to `~/amnis/data/.env`, or name the file in `AMNIS_ENV_FILE`; otherwise a data
+directory or token set there no longer applies. Nothing is lost in the upgrade, and search works by keyword until
+`reindex` is done. Afterwards `data/chroma/` and `data/keyword.db` are unused and can be
+deleted, and ChromaDB, PyTorch, and sentence-transformers can be uninstalled.
+[CHANGELOG.md](CHANGELOG.md) lists renamed tools and settings.
 
 ## Development
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 79 tests, ~2s (the vector layer is stubbed out)
-ruff check .
-ruff format --check .
+pytest
+ruff check . && ruff format --check .
 ```
 
-CI runs the same three commands on Python 3.11, 3.12, and 3.13, then builds a
-wheel and asserts every subpackage is actually inside it.
+The tests use a deterministic embedder and download nothing. Those of the real model run where it is already present.
 
----
+## Background
 
----
-
-## Example Workflow
-
-```bash
-# 1. Index your notes (any markdown/text directory)
-amnis index-notes
-
-# 2. Store some explicit memories
-amnis remember "Prefers dark mode in all editors" -c preference -i 8 -t ui,config
-amnis remember "Hermes Agent uses FastAPI + MCP stdio" -c fact -i 7 -t project,architecture
-
-# 3. Run consolidation to extract facts from conversation logs
-amnis consolidate
-
-# 4. Compile the wiki from memories + notes
-amnis compile-wiki
-
-# 5. Hybrid search
-amnis search "memory architecture" --mode hybrid
-
-# 6. Query the wiki
-amnis wiki-query "What are the key architectural decisions?"
-
-# 7. In Hermes/Claude, just ask naturally:
-#   "What did I say about dark mode preference?"
-#   "Search my notes for 'memory consolidation'"
-#   "Compile the wiki for the 'architecture' topic"
-```
-
----
-
-## Roadmap
-
-- [ ] Incremental note indexing (watch for file changes)
-- [ ] Graph export (GraphML, JSON) for external tools
-- [ ] Multi-vault support
-- [ ] Auth proxy for remote web UI access
-- [ ] Plugin system for custom memory types
-- [ ] High-level belief synthesis across theme clusters
-
----
-
-## Screenshots
-
-![Amnis Dashboard](assets/screenshots/dashboard.png)
-*Dashboard: stats cards, recent memories feed, memory-by-category bar chart*
-
-![Amnis Memory Graph](assets/screenshots/graph.png)
-*Interactive knowledge graph showing memory cluster relations*
-
----
+The design follows the memory types of [CoALA](https://arxiv.org/abs/2309.02427) and the reflection step of
+[Generative Agents](https://arxiv.org/abs/2304.03442). [docs/research-memory-rag.md](docs/research-memory-rag.md)
+surveys the field.
 
 ## License
 
-MIT — use freely, contribute back if you can. See [LICENSE](LICENSE).
-
----
-
-## Credits
-
-Built on:
-- [ChromaDB](https://www.chromadb.com/) — vector database
-- [sentence-transformers](https://www.sbert.net/) — embeddings
-- [FastAPI](https://fastapi.tiangolo.com/) — web framework
-- [SQLAlchemy](https://www.sqlalchemy.org/) — persistence, plus SQLite FTS5 for keyword search
-- [MCP](https://modelcontextprotocol.io/) — agent protocol
-
-The dashboard has no frontend dependencies: the graph, markdown renderer, and
-command palette are all hand-written and ship inside a single HTML file.
-
-## Research
-
-A comprehensive research report on AI Memory and RAG architectures — including how Amnis maps each academic finding to production code — is available at:
-
-➡️ **[docs/research-memory-rag.md](docs/research-memory-rag.md)**
-
-Generated by NotebookLM from 44 sources (CoALA, Generative Agents, Mem0, Letta, and more), with implementation mapping for every layer of the Amnis system.
-
----
-
-*Memory is how agents get smarter over time.*
+MIT. See [LICENSE](LICENSE).

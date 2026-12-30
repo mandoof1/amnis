@@ -6,17 +6,26 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
+        mcp: ["mcp"]
+        include:
+          # The oldest supported protocol SDK has a different server class.
+          - {os: ubuntu-latest, python-version: "3.12", mcp: "mcp<2"}
+          - {os: macos-latest, python-version: "3.13", mcp: "mcp"}
 
     steps:
       - uses: actions/checkout@v4
@@ -29,19 +38,38 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          # The test suite stubs out the vector layer, so the heavy optional
-          # stack (torch, chromadb) is not needed to run it.
-          pip install -e . --no-deps
-          pip install pytest ruff numpy fastapi "pydantic-settings>=2" sqlalchemy httpx "mcp>=1.9" uvicorn
+          pip install -e ".[dev]" "${{ matrix.mcp }}"
 
       - name: Lint
-        run: ruff check .
+        run: ruff check . && ruff format --check .
 
-      - name: Format check
-        run: ruff format --check .
-
+      # The tests use a deterministic embedder; nothing is downloaded.
       - name: Test
         run: pytest -q
+
+  model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: models-${{ hashFiles('amnis/embedding.py') }}
+      - name: The real embedding model finds a paraphrase
+        env:
+          AMNIS_DATA_DIR: ${{ runner.temp }}/amnis
+        run: |
+          pip install -e ".[dev]"
+          AMNIS_TEST_MODEL=1 pytest -q tests/test_model.py
+          amnis remember "The user's cat is called Miso"
+          amnis remember "The router sits in the hallway"
+          amnis recall "what is the pet's name" -n 1 --json | tee result.json
+          grep -q Miso result.json
+          grep -q '"similarity": 0' result.json
 
   build:
     runs-on: ubuntu-latest
@@ -65,9 +93,9 @@ jobs:
           required = [
               "amnis/__init__.py", "amnis/__main__.py",
               "amnis/memory/store.py", "amnis/rag/engine.py",
-              "amnis/rag/keyword.py", "amnis/wiki/compiler.py",
+              "amnis/rag/chunking.py", "amnis/wiki/compiler.py",
               "amnis/server/mcp.py", "amnis/server/web.py",
-              "amnis/server/ui.html",
+              "amnis/server/security.py", "amnis/server/ui.html",
           ]
           missing = [n for n in required if n not in names]
           if missing:

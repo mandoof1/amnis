@@ -133,24 +133,23 @@ class WorkingMemory:
         from . import episodic
 
         results = []
-        for slot, entry in self._slots.items():
-            content = entry.get("content", "")
-            if isinstance(content, (dict, list)):
-                content = json.dumps(content, default=str)
-            else:
-                content = str(content)
-
-            result = episodic.log_episode(
-                session_id=session_id,
-                role="assistant",
-                content=content,
-                summary=f"[WM] {slot}",
-                topics=["working_memory", slot],
-            )
-            results.append(result)
-
         with self._lock:
-            self._slots.clear()
+            for slot, entry in list(self._slots.items()):
+                content = entry.get("content", "")
+                if not isinstance(content, str):
+                    content = json.dumps(content, default=str, ensure_ascii=False)
+                if content.strip():
+                    results.append(
+                        episodic.log_episode(
+                            session_id=session_id,
+                            role="assistant",
+                            content=content,
+                            summary=f"[WM] {slot}",
+                            topics=["working_memory", slot],
+                        )
+                    )
+                # One at a time, so a failure cannot log the same slot twice.
+                del self._slots[slot]
             self._save()
         return results
 

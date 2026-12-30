@@ -4,50 +4,51 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "amnis"
-version = "0.2.0"
-description = "Persistent Memory + RAG + Wiki Compilation for AI Agents (MCP)"
+dynamic = ["version"]
+description = "Long-term memory for AI agents: facts, documents, and a compiled wiki, served over MCP"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
 keywords = ["memory", "rag", "knowledge-graph", "mcp", "ai-agent"]
-
-authors = [
-    {name = "ENI & LO"},
-]
-
+authors = [{name = "ENI & LO"}]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-
 dependencies = [
-    "chromadb>=1.5",
-    "mcp>=1.9",
+    "anyio>=4.0",
     "fastapi>=0.100",
-    "uvicorn>=0.20",
-    "pydantic-settings>=2.0",
-    "sqlalchemy>=2.0",
-    "sentence-transformers>=2.2",
+    "huggingface-hub>=0.23",
+    "mcp>=1.9",
     "numpy>=1.24",
+    "onnxruntime>=1.17",
+    "pydantic-settings>=2.0",
+    "python-dotenv>=1.0",
+    "sqlalchemy>=2.0",
+    "tokenizers>=0.19",
+    "uvicorn>=0.20",
 ]
 
 [project.optional-dependencies]
-dev = [
-    "httpx",
-    "pytest>=7",
-    "ruff>=0.5",
-]
+# Any sentence-transformers model, instead of the built-in ONNX ones.
+torch = ["sentence-transformers>=2.2"]
+dev = ["httpx", "pytest>=7", "ruff>=0.5"]
 
 [project.scripts]
 amnis = "amnis.__main__:main"
 
 [project.urls]
+Changelog = "https://github.com/mandoof1/amnis/blob/main/CHANGELOG.md"
 Homepage = "https://github.com/mandoof1/amnis"
 Repository = "https://github.com/mandoof1/amnis"
+
+[tool.setuptools.dynamic]
+version = {attr = "amnis.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["amnis*"]
