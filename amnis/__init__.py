@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import importlib
 
-__version__ = "0.3.0"
+from .version import __version__
 
 _LAZY = {
     "config": "amnis.config",

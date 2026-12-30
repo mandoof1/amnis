@@ -48,7 +48,7 @@ Homepage = "https://github.com/mandoof1/amnis"
 Repository = "https://github.com/mandoof1/amnis"
 
 [tool.setuptools.dynamic]
-version = {attr = "amnis.__version__"}
+version = {attr = "amnis.version.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["amnis*"]

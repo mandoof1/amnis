@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import __version__, embedding, llm
+from . import embedding, llm
 from .config import config, env_file, unknown_env_vars, unread_env_file
+from .version import __version__
 
 
 def report() -> dict[str, Any]:

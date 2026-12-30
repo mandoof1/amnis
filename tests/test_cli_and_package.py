@@ -492,3 +492,13 @@ def test_folders_leave_the_index(capsys, env, note, monkeypatch, tmp_path):
     assert run(capsys, "unindex", str(old / "work"))[0] == 0
     out = run(capsys, "search", "alpha gamma", "--mode", "keyword")[1]
     assert "c.md" in out and "a.md" not in out
+
+
+@pytest.mark.parametrize("module", ["amnis.server.mcp", "amnis.server.web", "amnis.__main__"])
+def test_modules_load_beside_the_data_directory(tmp_path, module):
+    """MCP clients start the server in the home directory, which has ``amnis/data``."""
+    (tmp_path / "amnis" / "data").mkdir(parents=True)
+    done = subprocess.run(
+        [sys.executable, "-c", f"import {module}"], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr

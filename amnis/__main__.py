@@ -9,7 +9,7 @@ import sys
 import time
 from typing import Any
 
-from . import __version__
+from .version import __version__
 
 
 def _json(data: Any) -> None:

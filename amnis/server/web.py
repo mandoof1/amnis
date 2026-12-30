@@ -20,11 +20,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Str
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import DBAPIError
 
-from .. import __version__, embedding, graph, status, vectors
+from .. import embedding, graph, status, vectors
 from ..config import config, unknown_env_vars
 from ..database import get_engine as get_db
 from ..memory import consolidation, episodic, pruning, store
 from ..rag.engine import NotAllowed, RagError, check_allowed, get_engine
+from ..version import __version__
 from ..wiki.compiler import get_compiler
 from .security import Guard, check_bind, serve
 
