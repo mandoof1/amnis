@@ -30,7 +30,7 @@ from .. import embedding, files, retrieval, vectors
 from ..config import config
 from ..database import ConversationLog, MemoryFact, MemoryRevision, get_engine, scrub, session_scope
 from ..files import make_private_dir, write_private
-from ..text import content_words, coverage, normalise, snippet, storable
+from ..text import content_words, coverage, normalise, snippet
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +63,11 @@ _REWOUND_FIELDS = ("fact", "category", "importance", "confidence", "tags", "cont
 # ─── Input cleaning ────────────────────────────────────────────────────
 
 
+def _storable(text: str) -> str:
+    """Half of a surrogate pair, as language models sometimes return, cannot be written to a database."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def clean_category(value: str | None) -> str:
     """Categories are free-form slugs; ``CATEGORIES`` are only the suggestions."""
     slug = re.sub(r"[^\w-]+", "-", (value or "general").strip().lower()).strip("-")
@@ -78,14 +83,14 @@ def clean_tags(tags: Iterable[str] | None) -> list[str]:
     if isinstance(tags, str):
         tags = tags.split(",")
     for tag in tags or []:
-        text = re.sub(r"\s+", " ", storable(str(tag))).strip().lstrip("#")[:64]
+        text = re.sub(r"\s+", " ", _storable(str(tag))).strip().lstrip("#")[:64]
         if text:
             seen.setdefault(text.casefold(), text)
     return list(seen.values())
 
 
 def clean_fact(fact: str | None) -> str:
-    text = storable(fact or "").strip()
+    text = _storable(fact or "").strip()
     if not text:
         raise ValueError("fact must not be empty")
     if len(text) > MAX_FACT_CHARS:

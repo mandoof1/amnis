@@ -70,11 +70,6 @@ def normalise(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip().rstrip(".!;,").casefold()
 
 
-def storable(text: str) -> str:
-    """Half of a surrogate pair, as language models sometimes return, cannot be written to a database."""
-    return text.encode("utf-8", "replace").decode("utf-8")
-
-
 def digest(*parts: str) -> str:
     return hashlib.sha256("\x1f".join(parts).encode("utf-8", "surrogatepass")).hexdigest()
 
