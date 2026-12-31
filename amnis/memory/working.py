@@ -16,7 +16,6 @@ Based on the CoALA framework research:
 
 import json
 import logging
-import os
 import threading
 import time
 from collections import OrderedDict
@@ -24,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import config
+from ..files import write_private
 
 logger = logging.getLogger(__name__)
 
@@ -204,47 +204,31 @@ class WorkingMemory:
         The previous implementation truncated the real file and then wrote
         into it, so a crash (or a second writer) mid-dump left behind a
         half-written file that _load() would discard entirely. Writing to a
-        temp file and renaming makes the swap atomic on POSIX.
+        temp file and renaming makes the swap atomic on POSIX. It holds what was
+        said, so nobody else may read it.
         """
         if not self.persist_path:
             return
-        tmp = None
+        state = {"max_slots": self.max_slots, "slots": list(self._slots.values())}
         try:
             self.persist_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.persist_path.with_suffix(self.persist_path.suffix + ".tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(
-                    {
-                        "max_slots": self.max_slots,
-                        "slots": list(self._slots.values()),
-                    },
-                    f,
-                    default=str,
-                )
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.persist_path)
+            write_private(self.persist_path, json.dumps(state, default=str))
         except OSError as exc:
             logger.warning("Could not persist working memory: %s", exc)
-            if tmp is not None:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
 
     def _load(self):
         """Restore from JSON file on init."""
         if not self.persist_path or not self.persist_path.exists():
             return
         try:
-            with open(self.persist_path) as f:
+            with open(self.persist_path, encoding="utf-8") as f:
                 data = json.load(f)
             self.max_slots = data.get("max_slots", self.max_slots)
             for entry in data.get("slots", []):
                 slot = entry.get("slot")
                 if slot:
                     self._slots[slot] = entry
-        except (OSError, json.JSONDecodeError, TypeError) as exc:
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
             logger.warning("Discarding unreadable working memory file: %s", exc)
             self._slots.clear()
 

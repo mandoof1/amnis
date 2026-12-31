@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
+from sqlalchemy.exc import OperationalError
 
 from . import embedding, vectors
 from .config import config
@@ -102,6 +103,8 @@ def _semantic(kinds: Sequence[str], query: str) -> tuple[np.ndarray, np.ndarray]
         vectors.catch_up(tuple(kinds))
     except embedding.EmbeddingError as exc:
         logger.debug("Some items stay without a vector: %s", exc)
+    except OperationalError as exc:  # another program is writing, or the file is read-only
+        logger.debug("New items are searched by word for now: %s", exc)
     try:
         vector = embedding.embed_query(query)
     except embedding.EmbeddingError as exc:

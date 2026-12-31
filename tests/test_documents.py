@@ -345,3 +345,54 @@ def test_a_file_written_just_now_is_read_again(note):
     from amnis.rag import engine as module
 
     assert module._stamp(note("a.md", "text")) is None
+
+
+def test_a_snippet_of_a_huge_text_is_quick():
+    text = "the server said hello to the server again. " * 16_000
+    started = time.monotonic()
+    assert "server" in snippet(text, "server hello again", 200)
+    assert time.monotonic() - started < 3
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file names")
+def test_a_name_that_is_not_utf8_stops_nothing(env, note):
+    note("a.md", "# A\n\nfirst")
+    note("z.md", "# Z\n\nlast")
+    try:
+        with open(os.fsencode(env.notes_dir) + b"/caf\xe9.md", "w") as handle:
+            handle.write("# Odd")
+    except OSError:
+        pytest.skip("this file system refuses such names")
+    report = get_engine().index_notes()
+    assert report["files_indexed"] == 2
+    assert len(report["errors"]) == 1 and "UTF-8" in report["errors"][0]
+
+
+def test_old_windows_files_are_read(env, note):
+    (note("a.md", "x")).write_bytes("Zürich is für alle – schön".encode("cp1252"))
+    (note("b.md", "x")).write_bytes("Zürich is broken: ".encode() + b"\xff" + b" here")
+    get_engine().index_notes()
+    texts = [
+        get_engine().text(str(env.notes_dir.resolve() / n))["passages"][0]["content"]
+        for n in ("a.md", "b.md")
+    ]
+    assert texts[0] == "Zürich is für alle – schön"
+    assert texts[1] == "Zürich is broken: \ufffd here"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs symbolic links")
+def test_a_linked_folder_is_one_place(env, note, tmp_path):
+    note("a.md", "# A\n\nfirst")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "b.md").write_text("# B\n\nsecond")
+    (env.notes_dir / "link").symlink_to(outside)
+    get_engine().index_notes()
+    given = env.notes_dir / "link" / "b.md"
+    assert get_engine().index_file(given)["reason"] == "unchanged"
+    assert len(get_engine().sources()) == 2
+
+
+def test_a_folder_is_not_a_file(env):
+    with pytest.raises(RagError, match="AMNIS_EXTRA_NOTES_DIRS"):
+        get_engine().index_file(env.notes_dir if env.notes_dir.is_dir() else Path.cwd())

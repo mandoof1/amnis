@@ -95,7 +95,8 @@ jobs:
               "amnis/memory/store.py", "amnis/rag/engine.py",
               "amnis/rag/chunking.py", "amnis/wiki/compiler.py",
               "amnis/server/mcp.py", "amnis/server/web.py",
-              "amnis/server/security.py", "amnis/server/ui.html",
+              "amnis/server/security.py", "amnis/server/ui/index.html",
+              "amnis/server/ui/app.js", "amnis/server/ui/style.css", "amnis/server/ui/franklin.woff2",
           ]
           missing = [n for n in required if n not in names]
           if missing:

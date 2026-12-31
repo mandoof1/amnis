@@ -519,3 +519,30 @@ def test_logged_turns_are_embedded_in_the_background():
     while vectors.pending() and time.monotonic() < deadline:
         time.sleep(0.02)
     assert vectors.pending() == 0
+
+
+def test_a_full_disk_is_not_a_damaged_database(env, tmp_path, monkeypatch):
+    kept = store.store("Still here")["id"]
+    copy = backup.backup(tmp_path / "copy.db")
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(backup, "backup", full)
+    with pytest.raises(sqlite3.OperationalError):
+        backup.restore_backup(copy)
+    assert store.get_by_id(kept)["fact"] == "Still here"
+    assert not list(env.memory_db.parent.glob("*.damaged-*"))
+
+
+def test_working_memory_is_private_and_survives_a_strange_file(env):
+    from amnis.memory.working import WorkingMemory
+
+    path = env.data_dir / "working_memory.json"
+    WorkingMemory().push("task", "secret plan")
+    assert WorkingMemory().snapshot()["active_slots"] == 1
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o077 == 0
+    for text in ("[]", "{", '{"slots": [1]}', "\xff"):
+        path.write_text(text, encoding="latin-1")
+        assert WorkingMemory().snapshot()["active_slots"] == 0

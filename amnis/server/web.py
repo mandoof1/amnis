@@ -6,23 +6,19 @@ work, which FastAPI runs in its thread pool.
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import logging
-import re
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import DBAPIError
 
-from .. import embedding, graph, status, vectors
+from .. import context, embedding, graph, status, timeline, vectors
 from ..config import config, unknown_env_vars
-from ..database import get_engine as get_db
 from ..memory import consolidation, episodic, pruning, store
 from ..rag.engine import NotAllowed, RagError, check_allowed, get_engine
 from ..version import __version__
@@ -30,8 +26,6 @@ from ..wiki.compiler import get_compiler
 from .security import Guard, check_bind, serve
 
 logger = logging.getLogger(__name__)
-
-_UI_PATH = Path(__file__).parent / "ui.html"
 
 
 def _warm_up() -> None:
@@ -54,7 +48,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Amnis", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
 # The page itself holds no data; it asks for the token when an API call needs one.
-app.add_middleware(Guard, public_paths=("/", "/health"))
+app.add_middleware(Guard, public_paths=("/", "/health"), public_prefix="/ui/")
 
 
 @app.exception_handler(ValueError)
@@ -83,6 +77,7 @@ class MemoryIn(BaseModel):
     tags: list[str] | None = None
     context: str | None = None
     expiry: str | None = None
+    valid_from: str | None = None
     supersedes: list[str] | None = None
 
 
@@ -94,6 +89,18 @@ class MemoryPatch(BaseModel):
     context: str | None = None
     expiry: str | None = None
     valid_from: str | None = None
+
+
+class ArchiveIn(BaseModel):
+    same_as: str | None = None
+
+
+class ReplacedByIn(BaseModel):
+    id: str
+
+
+class PairIn(BaseModel):
+    ids: tuple[str, str]
 
 
 class RestoreIn(BaseModel):
@@ -126,37 +133,27 @@ def api_status() -> dict:
     return status.report()
 
 
-@app.get("/api/timeline")
-def api_timeline(days: int = Query(default=30, ge=2, le=365)) -> dict:
-    """Running totals per day, computed from the timestamps of what exists now."""
-    tables = {
-        "memories": ("memory_facts", "timestamp", "WHERE status = 'active'"),
-        "episodes": ("conversation_logs", "timestamp", ""),
-        "documents": ("indexed_documents", "last_indexed", ""),
-        "wiki": ("wiki_pages", "last_compiled", ""),
-    }
-    series = {}
-    with get_db().connect() as conn:
-        span = [
-            r[0]
-            for r in conn.exec_driver_sql(
-                "WITH RECURSIVE d(n) AS (SELECT ? UNION ALL SELECT n - 1 FROM d WHERE n > 0) "
-                "SELECT date('now', '-' || n || ' days') FROM d",
-                (days - 1,),
-            )
-        ]
-        for name, (table, column, where) in tables.items():
-            added = dict(
-                conn.exec_driver_sql(
-                    f"SELECT max(date({column}), ?), COUNT(*) FROM {table} {where} GROUP BY 1", (span[0],)
-                ).fetchall()
-            )
-            total, points = 0, []
-            for day in span:
-                total += added.get(day, 0)
-                points.append(total)
-            series[name] = points
-    return {"days": span, "series": series}
+@app.get("/api/river")
+def api_river(points: int = Query(default=120, ge=2, le=1000)) -> dict:
+    """Facts in force over time by category."""
+    return timeline.river(points=points)
+
+
+@app.get("/api/activity")
+def api_activity(limit: int = Query(default=40, ge=1, le=200), before: str = "") -> dict:
+    return {"events": timeline.activity(limit=limit, before=before or None)}
+
+
+@app.get("/api/ahead")
+def api_ahead(days: int = Query(default=60, ge=1, le=3650)) -> dict:
+    """Facts that are about to become true or to expire."""
+    return {"memories": store.ahead(days)}
+
+
+@app.get("/api/pulse")
+def api_pulse() -> dict:
+    """Asked every few seconds by an open page, to notice what agents write meanwhile."""
+    return {"pulse": timeline.pulse()}
 
 
 # ─── Memories ──────────────────────────────────────────────────────────
@@ -171,7 +168,8 @@ def api_memories(
     min_importance: int = Query(default=0, ge=0, le=10),
     tags: str = "",
     state: Literal["active", "superseded", "archived", "all"] = "active",
-    order: Literal["importance", "recent"] = "importance",
+    order: Literal["importance", "recent", "used"] = "importance",
+    as_of: str = "",
 ) -> dict:
     wanted = None if state == "all" else state
     tag_list = [t for t in tags.split(",") if t.strip()] or None
@@ -184,16 +182,37 @@ def api_memories(
         tags=tag_list,
         status=wanted,
         order=order,
+        as_of=as_of or None,
         touch=False,
     )
-    total = store.count(category or None, min_importance, tag_list, wanted)
+    total = store.count(category or None, min_importance, tag_list, wanted, as_of or None)
     return {"memories": results, "count": len(results), "total": total}
 
 
 @app.get("/api/categories")
 def api_categories() -> dict:
     used = store.categories()
-    return {"used": used, "suggested": [c for c in store.CATEGORIES if c not in used]}
+    return {
+        "used": used,
+        "suggested": [c for c in store.CATEGORIES if c not in used],
+        "by_age": timeline.categories_by_age(),
+    }
+
+
+@app.get("/api/tags")
+def api_tags() -> dict:
+    return {"tags": store.tags()}
+
+
+@app.get("/api/duplicates")
+def api_duplicates(limit: int = Query(default=20, ge=1, le=100)) -> dict:
+    """Pairs of facts that may say the same, for a person to judge."""
+    return {"pairs": pruning.possible_duplicates(limit)}
+
+
+@app.post("/api/duplicates/keep-both")
+def api_keep_both(payload: PairIn) -> dict:
+    return pruning.keep_both(*payload.ids)
 
 
 @app.get("/api/memories/{memory_id}")
@@ -217,6 +236,16 @@ def api_update_memory(memory_id: str, payload: MemoryPatch) -> dict:
     if not fields:
         raise HTTPException(status_code=400, detail="No fields to update")
     return _found(store.update(memory_id, **fields))
+
+
+@app.post("/api/memories/{memory_id}/archive")
+def api_archive_memory(memory_id: str, payload: ArchiveIn | None = None) -> dict:
+    return _found(store.archive(memory_id, payload.same_as if payload else None))
+
+
+@app.post("/api/memories/{memory_id}/replaced-by")
+def api_replace_memory(memory_id: str, payload: ReplacedByIn) -> dict:
+    return _found(store.replace(memory_id, payload.id))
 
 
 @app.post("/api/memories/{memory_id}/restore")
@@ -250,6 +279,17 @@ def api_search(
 @app.get("/api/document")
 def api_document(source: str, chunk: int = 0, window: int = Query(default=2, ge=0, le=20)) -> dict:
     return _found(get_engine().read(source, chunk, window), "Document")
+
+
+@app.get("/api/document/text")
+def api_document_text(source: str) -> dict:
+    return _found(get_engine().text(source), "Document")
+
+
+@app.get("/api/context")
+def api_context(query: str = "", max_tokens: int = Query(default=1500, ge=100, le=50_000)) -> dict:
+    """What an agent that asks for this gets, without counting as use."""
+    return context.build(query, max_tokens, touch=False)
 
 
 @app.get("/api/sources")
@@ -299,6 +339,11 @@ def api_delete_wiki_page(page_id: str) -> dict:
     return {"deleted": True, "id": page_id}
 
 
+@app.get("/api/wiki-search")
+def api_wiki_search(query: str, limit: int = Query(default=5, ge=1, le=50)) -> dict:
+    return get_compiler().query(query, limit=limit, max_chars=400)
+
+
 @app.get("/api/wiki-lint")
 def api_wiki_lint() -> dict:
     return get_compiler().lint()
@@ -320,10 +365,17 @@ def api_episodes(
     role: str = "",
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
+    max_chars: int = Query(default=300, ge=50, le=100_000),
+    oldest_first: bool = False,
 ) -> dict:
     wanted = {"session_id": session_id or None, "role": role or None}
     episodes = episodic.recall_episodes(
-        **wanted, query=query or None, limit=limit, offset=offset, max_chars=300
+        **wanted,
+        query=query or None,
+        limit=limit,
+        offset=offset,
+        max_chars=max_chars,
+        oldest_first=oldest_first,
     )
     return {"episodes": episodes, "count": len(episodes), "total": episodic.count(**wanted)}
 
@@ -339,8 +391,13 @@ def api_delete_episode(episode_id: str) -> dict:
 
 
 @app.get("/api/sessions")
-def api_sessions(limit: int = Query(default=25, ge=1, le=200)) -> dict:
-    return {"sessions": episodic.list_sessions(limit=limit)}
+def api_sessions(limit: int = Query(default=25, ge=1, le=200), offset: int = Query(default=0, ge=0)) -> dict:
+    return {"sessions": episodic.list_sessions(limit=limit, offset=offset)}
+
+
+@app.get("/api/session-facts")
+def api_session_facts(session_id: str) -> dict:
+    return {"memories": consolidation.facts_from(session_id), "unread": episodic.unread(session_id)}
 
 
 # ─── Maintenance ───────────────────────────────────────────────────────
@@ -394,37 +451,34 @@ def api_graphml(limit: int = Query(default=1000, ge=1, le=10000)) -> PlainTextRe
 
 # ─── UI ────────────────────────────────────────────────────────────────
 
-
-def _content_security_policy(html: str) -> str:
-    """Allow exactly the inline script this page ships with, and nothing external."""
-    hashes = " ".join(
-        "'sha256-" + base64.b64encode(hashlib.sha256(script.encode()).digest()).decode() + "'"
-        for script in re.findall(r"<script>(.*?)</script>", html, re.S)
-    )
-    return (
-        f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src 'self' data:; "
-        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-    )
-
-
-_ui: tuple[str, dict[str, str]] | None = None
+_UI_DIR = Path(__file__).parent / "ui"
+_UI_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".woff2": "font/woff2",
+}
+_UI_HEADERS = {
+    # Only files from this server run or load, and nothing inline does.
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
+    "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-cache",
+}
 
 
 @app.get("/", response_class=HTMLResponse)
 def root() -> HTMLResponse:
-    global _ui
-    if _ui is None:
-        html = _UI_PATH.read_text(encoding="utf-8")
-        _ui = (
-            html,
-            {
-                "Content-Security-Policy": _content_security_policy(html),
-                "X-Content-Type-Options": "nosniff",
-                "Referrer-Policy": "no-referrer",
-                "Cache-Control": "no-cache",
-            },
-        )
-    return HTMLResponse(_ui[0], headers=_ui[1])
+    return HTMLResponse((_UI_DIR / "index.html").read_text(encoding="utf-8"), headers=_UI_HEADERS)
+
+
+@app.get("/ui/{name}")
+def ui_file(name: str) -> FileResponse:
+    path = _UI_DIR / name
+    if Path(name).name != name or path.suffix not in _UI_TYPES or not path.is_file():
+        raise HTTPException(status_code=404, detail="No such file")
+    return FileResponse(path, media_type=_UI_TYPES[path.suffix], headers=_UI_HEADERS)
 
 
 def main(host: str | None = None, port: int | None = None, insecure: bool = False) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+from bisect import bisect_left
 
 NEGATIONS = frozenset(
     "not no never none nor neither without cannot can't don't doesn't didn't won't wouldn't "
@@ -67,6 +68,11 @@ def estimate_tokens(text: str) -> int:
 def normalise(text: str) -> str:
     """Case, whitespace, and trailing-punctuation insensitive form of a fact."""
     return re.sub(r"\s+", " ", text or "").strip().rstrip(".!;,").casefold()
+
+
+def storable(text: str) -> str:
+    """Half of a surrogate pair, as language models sometimes return, cannot be written to a database."""
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def digest(*parts: str) -> str:
@@ -139,7 +145,8 @@ def snippet(text: str, query: str = "", max_chars: int = 600) -> str:
         hits = sorted(m.start() for t in terms for m in re.finditer(re.escape(t), low))
         if hits:
             # Window that covers the most hits, opened a little before the first.
-            best = max(hits, key=lambda h: sum(1 for x in hits if h <= x < h + max_chars * 0.8))
+            best = max(range(len(hits)), key=lambda i: bisect_left(hits, hits[i] + max_chars * 0.8) - i)
+            best = hits[best]
             start = max(0, best - max_chars // 6)
     end = min(len(text), start + max_chars)
     start = max(0, end - max_chars)

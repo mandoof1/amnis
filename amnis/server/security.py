@@ -118,9 +118,13 @@ def token_matches(headers: dict[str, str]) -> bool:
 class Guard:
     """ASGI middleware applying the checks above to every request."""
 
-    def __init__(self, app, public_paths: Iterable[str] = ()) -> None:
+    def __init__(self, app, public_paths: Iterable[str] = (), public_prefix: str | None = None) -> None:
         self.app = app
         self.public_paths = frozenset(public_paths)
+        self.public_prefix = public_prefix
+
+    def _is_public(self, path: str) -> bool:
+        return path in self.public_paths or bool(self.public_prefix and path.startswith(self.public_prefix))
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "websocket":
@@ -138,7 +142,7 @@ class Guard:
             )
         elif origin and not _same_origin(origin, host):
             await _refuse(send, 403, "Cross-origin requests are not allowed.")
-        elif scope["path"] not in self.public_paths and not token_matches(headers):
+        elif not self._is_public(scope["path"]) and not token_matches(headers):
             await _refuse(send, 401, "Invalid or missing X-Amnis-Token")
         else:
             await self.app(scope, receive, send)

@@ -14,11 +14,12 @@ from sqlalchemy import select
 
 from .. import embedding, vectors
 from ..config import config
-from ..database import MemoryFact, get_engine, session_scope
+from ..database import MemoryFact, get_engine, read_note, session_scope, write_note
 from ..text import normalise
 from . import store
 
 MIN_CONFIDENCE = 0.1
+_DISTINCT = "distinct_facts"  # note with the pairs someone has said are both worth keeping
 
 
 def decay_confidence(dry_run: bool = False) -> dict:
@@ -75,7 +76,9 @@ def _wording(text: str) -> list[str]:
     for pattern, full in _CONTRACTIONS:
         text = pattern.sub(full, text)
     found = (re.sub(r"^[\"“”‘'(\[`]+|[\"“”‘',.;:!)\]`]+$", "", w) for w in text.split())
-    return [w for w in found if w and w not in ("a", "an", "the")]
+    kept = [w for w in found if w]
+    # Nothing follows the "A" of "vitamin A", so it is a name there.
+    return [w for i, w in enumerate(kept, 1) if w not in ("a", "an", "the") or i == len(kept)]
 
 
 def says_the_same(a: str, b: str) -> bool:
@@ -108,15 +111,28 @@ def possible_duplicates(limit: int = 20) -> list[dict]:
     vectors.
     """
     facts = _active_facts()
+    settled = {frozenset(pair) for pair in read_note(_DISTINCT, [])}
     pairs = [
         {
             "ids": [a, b],
             "facts": [facts[a][:200], facts[b][:200]],
             "similarity": round(similarity, 3),
         }
-        for a, b, similarity in _close_pairs(facts, limit)
+        for a, b, similarity in _close_pairs(facts, limit + len(settled))
+        if frozenset((a, b)) not in settled
     ]
-    return pairs
+    return pairs[:limit]
+
+
+def keep_both(a: str, b: str) -> dict:
+    """Remember that two similar facts are not the same, so that they are not listed again."""
+    pair = sorted({store.resolve_id(a) or "", store.resolve_id(b) or ""})
+    if len(pair) != 2 or not pair[0]:
+        raise ValueError("two different memories are needed")
+    facts = _active_facts()
+    known = [p for p in read_note(_DISTINCT, []) if p != pair and p[0] in facts and p[1] in facts]
+    write_note(_DISTINCT, [*known, pair][-1000:])
+    return {"kept": pair}
 
 
 def _active_facts() -> dict[str, str]:
@@ -209,15 +225,16 @@ def merge_duplicates(dry_run: bool = False) -> dict:
                 keeper.context = keeper.context or d.context
                 # As long as one of them holds, the fact does.
                 keeper.expiry = max(keeper.expiry, d.expiry) if keeper.expiry and d.expiry else None
-                keeper.valid_from = (
-                    min(keeper.valid_from, d.valid_from) if keeper.valid_from and d.valid_from else None
-                )
+                begins = [t for m in (keeper, d) if (t := m.valid_from or m.timestamp)]
                 if d.superseded_by and not keeper.superseded_by:  # a replacement is due
                     keeper.superseded_by, keeper.valid_to = d.superseded_by, d.valid_to
                 if d.source in store.USER_SOURCES:
                     keeper.source = d.source
                 if d.timestamp and keeper.timestamp:
                     keeper.timestamp = min(keeper.timestamp, d.timestamp)
+                # Unset means: since it was recorded.
+                begin = min(begins, default=None)
+                keeper.valid_from = None if begin == keeper.timestamp else begin
                 store.retire(session, d, "archived", "duplicate of another fact", superseded_by=keeper.id)
                 mirrors.append(d.id)
             session.flush()

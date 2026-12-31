@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
+import sys
+from pathlib import Path
 from typing import Any
 
 from . import embedding, llm
@@ -51,6 +54,10 @@ def report() -> dict[str, Any]:
         "llm": config.llm_model if llm.available() else None,
         "auth_required": config.api_token is not None,
     }
+    beside_python = Path(sys.executable).with_name("amnis")
+    result["config"]["command"] = (
+        str(beside_python) if beside_python.exists() else shutil.which("amnis") or "amnis"
+    )
     unknown = unknown_env_vars()
     if unknown:
         result["config"]["ignored_env_vars"] = unknown

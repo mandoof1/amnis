@@ -21,7 +21,7 @@ from .text import digest
 
 # Lines that only files written by Amnis contain, in the forms used since 0.1.
 _PAGE = re.compile(r"^> \*Auto-compiled wiki page — |\A# Amnis Wiki Index$", re.M)
-_SEAL = re.compile(r"\n<!-- amnis:([0-9a-f]{16}) -->\s*\Z")
+_SEAL = re.compile(r"\n<!-- amnis:([0-9a-f]{16}) -->")
 _MIRROR_ID = re.compile(r"^- (?:\*\*)?Memory ID:(?:\*\*)? `?([0-9a-f][0-9a-f-]*)", re.M)
 _MIRROR_MARKS = ("*Written by Amnis from the memory store", "> *Auto-created wiki entry")
 
@@ -158,7 +158,10 @@ def is_generated_page(text: str) -> bool:
         return False
     found = _SEAL.search(text)
     # Pages from before 0.3 have no checksum.
-    return found is None or digest(text[: found.start()].rstrip())[:16] == found.group(1)
+    if found is None:
+        return True
+    untouched = digest(text[: found.start()].rstrip())[:16] == found.group(1)
+    return untouched and not text[found.end() :].strip()
 
 
 def is_generated_mirror(text: str) -> bool:

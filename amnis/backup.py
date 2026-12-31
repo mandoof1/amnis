@@ -233,6 +233,8 @@ def _keep_previous(live: Path) -> Path | None:
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     try:
         return backup(live.with_name(f"{live.name}.before-restore-{stamp}.bak"), check_schema=False)
+    except sqlite3.OperationalError:
+        raise  # full disk, busy, unreadable: says nothing about the database
     except (sqlite3.DatabaseError, RuntimeError):
         damaged = live.with_name(f"{live.name}.damaged-{stamp}")
         for suffix in ("", "-wal", "-shm"):

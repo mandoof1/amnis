@@ -20,6 +20,10 @@ The database upgrades itself on first use and leaves a copy beside it. Run `amni
 - Consolidation read the same turns again on every run and inflated the facts it had found.
 - The wiki compiled one page for every single fact, and pages such as "C++" and "C#" shared a file.
 - The dashboard drew invented trend lines, showed at most 100 facts, and lost custom categories when editing.
+- Text added below a compiled wiki page was lost with the next compilation.
+- Restoring a backup onto a full disk set the healthy database aside as damaged.
+- One file whose name is not valid UTF-8 stopped the indexing of all others.
+- Searches failed while another program was writing.
 - Forgetting a fact left it in compiled wiki pages, in second copies indexed as notes, and readable in the database file.
 - Files were readable by every account on the machine.
 - Compiling the wiki overwrote pages edited by hand and a personal `index.md`, and kept showing facts that had been
@@ -44,6 +48,9 @@ The database upgrades itself on first use and leaves a copy beside it. Run `amni
 - MCP over HTTP, tool annotations, server instructions, a profile resource, and a smaller `core` tool set.
 - Several notes directories, links between notes in the graph, optional reranking, a multilingual model, and
   OpenAI-compatible embedding and language model servers.
+- A new dashboard: a river of facts over time that can be rewound, editing in place with history, a reader for
+  notes and wiki, conversations, a map, and a view of what an agent would get.
+- `amnis archive` and `amnis list`.
 - Benchmarks in `benchmarks/`.
 
 ### Changed

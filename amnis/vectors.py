@@ -20,7 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import embedding
-from .database import get_engine
+from .database import get_engine, session_scope
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,7 @@ KINDS = ("memory", "chunk", "wiki", "episode")
 _BATCH = 32
 _WAITING_BATCH = 8
 _PATIENCE = 10.0  # seconds that a search may spend on embedding what is new
+_LOCK_PATIENCE_MS = 300  # and on waiting for another program that writes
 _BATCH_CHARS = 40_000  # so that a background run can stop within a few seconds
 # Longer texts are embedded from their beginning. Averaging a whole pasted log
 # into one vector takes minutes and matches nothing; its words stay searchable.
@@ -150,7 +151,7 @@ def embed_pending(
             except embedding.TextRefused:
                 rows, matrix = _one_by_one(model, rows, texts, done > 0, waiting)
             if rows:
-                _save(model, rows, matrix)
+                _save(model, rows, matrix, _LOCK_PATIENCE_MS if waiting else None)
             done += len(rows)
             if progress:
                 progress(done)
@@ -206,9 +207,10 @@ def embed_item(kind: str, ref: str) -> np.ndarray | None:
     return vector
 
 
-def _save(model: str, rows, matrix) -> None:
+def _save(model: str, rows, matrix, patience_ms: int | None = None) -> None:
     _check_size(len(matrix[0]))
-    with get_engine().begin() as conn:
+    with session_scope(patience_ms) as session:
+        conn = session.connection()
         # Two agents may use different models on one store, so a vector only
         # replaces the one from the same model.
         for (item_id, title, body), vector in zip(rows, matrix, strict=True):
@@ -234,10 +236,17 @@ def _check_size(dimension: int) -> None:
     key = (str(get_engine().url), embedding.model_key())
     if _known_size.get(key) == dimension:
         return
-    with get_engine().begin() as conn:
-        dropped = conn.exec_driver_sql(
-            "DELETE FROM vectors WHERE model = ? AND length(data) <> ?", (key[1], dimension * 4)
-        ).rowcount
+    other = (key[1], dimension * 4)
+    with get_engine().connect() as conn:  # a search must not wait for whoever is writing
+        found = conn.exec_driver_sql(
+            "SELECT 1 FROM vectors WHERE model = ? AND length(data) <> ? LIMIT 1", other
+        ).scalar()
+    dropped = 0
+    if found:
+        with get_engine().begin() as conn:
+            dropped = conn.exec_driver_sql(
+                "DELETE FROM vectors WHERE model = ? AND length(data) <> ?", other
+            ).rowcount
     _known_size[key] = dimension
     if dropped:
         logger.warning(
@@ -305,13 +314,18 @@ SYNC_CHARS = 40_000  # two to three seconds of work on a laptop
 
 
 def catch_up(kinds: tuple[str, ...]) -> None:
-    """Embed a small backlog now; hand a large one to the background thread."""
+    """Embed a small backlog now; hand a large one to the background thread.
+
+    Raises ``OperationalError`` if the vectors could not be stored at present.
+    """
     waiting, chars = _backlog(kinds)
     if not waiting:
         return
     if run_in_background and (waiting > SYNC_LIMIT or chars > SYNC_CHARS):
         backfill.start()
         return
+    with session_scope(_LOCK_PATIENCE_MS) as session:  # find out before doing the work
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
     embed_pending(kinds, limit=SYNC_LIMIT, max_chars=SYNC_CHARS, seconds=_PATIENCE)
 
 

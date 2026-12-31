@@ -315,3 +315,28 @@ def test_a_bare_topic_gets_the_nearest_facts_marked_as_a_guess(monkeypatch):
     built = context.build("cello")
     assert built["context"].startswith("## Possibly related") and len(built["sources"]) == 1
     assert context.build("which cello lessons does somebody attend nowadays")["context"] == ""
+
+
+@pytest.mark.parametrize("name", ["Bees.md", "index.md"])
+def test_what_someone_adds_to_a_compiled_page_is_kept(env, note, name):
+    path = note("bees.md", "# Bees\n\nA hive needs a smoker")
+    get_engine().index_notes()
+    compiler = get_compiler()
+    compiler.compile()
+    written = next(p for p in Path(env.wiki_dir).glob("*.md") if p.name.lower() == name.lower())
+    written.write_text(written.read_text() + "\nMy own remark\n")
+    path.write_text("# Bees\n\nA hive needs a smoker and a veil")
+    get_engine().index_notes()
+    compiler.compile(force=True)
+    assert "My own remark" in written.read_text()
+    for page in compiler.pages():
+        compiler.delete_page(page["id"])
+    assert "My own remark" in written.read_text()
+
+
+def test_an_index_from_before_0_3_is_taken_over(env):
+    Path(env.wiki_dir).mkdir(parents=True, exist_ok=True)
+    index = Path(env.wiki_dir) / "index.md"
+    index.write_text("# Amnis Wiki Index\n\n- old\n")
+    get_compiler().compile()
+    assert "old" not in index.read_text()

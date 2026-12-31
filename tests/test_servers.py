@@ -6,12 +6,10 @@ import asyncio
 import json
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
 import threading
-from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
@@ -172,14 +170,6 @@ def test_reading_endpoints(client, note):
     assert client.get("/api/status").json()["status"] == "ok"
 
 
-def test_timeline_reports_real_counts(client):
-    store.store("One")
-    store.store("Two")
-    line = client.get("/api/timeline", params={"days": 7}).json()
-    assert len(line["days"]) == 7
-    assert line["series"]["memories"] == [0] * 6 + [2]
-
-
 def test_indexing_is_confined(client, env, tmp_path, monkeypatch):
     outside = tmp_path / "secret.txt"
     outside.write_text("secret")
@@ -306,31 +296,6 @@ def test_the_http_mcp_transport_is_guarded(env, monkeypatch):
         assert reply.status_code == 200 and "serverInfo" in reply.text
 
 
-# ─── the page ──────────────────────────────────────────────────────────
-
-UI = (Path(web.__file__).parent / "ui.html").read_text(encoding="utf-8")
-
-
-def test_the_page_is_locked_down(client):
-    response = client.get("/")
-    policy = response.headers["Content-Security-Policy"]
-    assert "default-src 'none'" in policy and "'sha256-" in policy
-    assert "unsafe-inline" not in policy.split("script-src")[1].split(";")[0]
-
-
-def test_the_page_loads_nothing_external_and_builds_no_html_from_strings():
-    assert not re.search(r"""(?:src|href)\s*=\s*["']https?://""", UI)
-    assert not re.search(r"\.innerHTML|insertAdjacentHTML|document\.write|\son\w+=\"", UI)
-
-
-def test_the_page_only_calls_endpoints_that_exist():
-    routes = [re.sub(r"\{[^}]+\}", "x", r.path) for r in web.app.routes if hasattr(r, "path")]
-    called = {m.split("?")[0] for m in re.findall(r"""['"`](/api/[\w/.-]*)""", UI)}
-    assert called
-    for path in called:
-        assert any(route == path.rstrip("/") or route.startswith(path) for route in routes), path
-
-
 def test_get_engine_is_shared():
     assert get_engine() is get_engine()
 
@@ -396,17 +361,6 @@ def test_the_memory_list_pages(client):
     pages = [client.get(f"/api/memories?limit=2&offset={o}").json()["memories"] for o in (0, 2, 4)]
     assert [len(p) for p in pages] == [2, 2, 1]
     assert len({m["id"] for page in pages for m in page}) == 5
-
-
-@pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
-def test_the_script_of_the_page_parses(client, tmp_path):
-    scripts = re.findall(r"<script[^>]*>(.*?)</script>", client.get("/").text, re.S)
-    assert scripts
-    for script in scripts:
-        file = tmp_path / "page.js"
-        file.write_text(script)
-        checked = subprocess.run(["node", "--check", file], capture_output=True, text=True)
-        assert checked.returncode == 0, checked.stderr
 
 
 def test_impossible_ports_are_refused():

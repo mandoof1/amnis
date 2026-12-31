@@ -46,8 +46,12 @@ def build(
     query: str = "",
     max_tokens: int = 1500,
     include: list[str] | tuple[str, ...] = INCLUDE,
+    touch: bool = True,
 ) -> dict:
-    """Assemble context for ``query``, or a profile of the user without one."""
+    """Assemble context for ``query``, or a profile of the user without one.
+
+    ``touch=False`` shows the block without counting its facts as used.
+    """
     unknown = set(include) - set(INCLUDE)
     if unknown:
         raise ValueError(f"include accepts {', '.join(INCLUDE)}; got {', '.join(sorted(unknown))}")
@@ -93,7 +97,8 @@ def build(
         if chosen.get(name):
             blocks.append("\n".join([f"## {titles[name]}", *(text for text, _ in chosen[name])]))
             sources += [ref for _, ref in chosen[name]]
-    store.touch([ref["memory"] for ref in sources if "memory" in ref and "guess" not in ref])
+    if touch:
+        store.touch([ref["memory"] for ref in sources if "memory" in ref and "guess" not in ref])
     return {
         "context": "\n\n".join(blocks),
         "tokens": used,

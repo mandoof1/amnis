@@ -72,6 +72,7 @@ refuses stays without a vector and is tried again later.
   is searched by words and by meaning, and listed for the user to decide. Unread turns with all telling words of the
   forgotten fact are not consolidated, and are named; other turns about the same thing still are.
 - A replacement that starts at a later date leaves the present fact active until then, and is marked as not yet true.
+  If it is archived, replaced, or erased before that day, the present fact simply stays.
 - Only recalling a fact as a relevant answer counts as using it.
 - A bare date means that whole day (UTC): a fact with expiry `2026-05-10` holds through the 10th.
 - Only extracted facts lose confidence over time, and only unimportant facts that no person wrote can go stale.
@@ -101,4 +102,6 @@ few of them are left. Contradictions are reported, never resolved automatically.
 | `context.py` | Context blocks within a token budget |
 | `graph.py` | The knowledge graph |
 | `doctor.py`, `backup.py`, `status.py`, `files.py` | Upkeep; private files |
+| `timeline.py` | What was true when, and what happened lately, for the dashboard |
 | `server/mcp.py`, `server/web.py`, `server/security.py` | The two servers and their shared request checks |
+| `server/ui/` | The dashboard; see [dashboard.md](dashboard.md) |

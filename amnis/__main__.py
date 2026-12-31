@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 import time
 from typing import Any
@@ -233,6 +234,32 @@ def cmd_restore(args: argparse.Namespace) -> int:
     if restored.get("warning"):
         lines.append(restored["warning"])
     return _report(args, restored, lines)
+
+
+def cmd_archive(args: argparse.Namespace) -> int:
+    from .memory import store
+
+    archived = store.archive(args.memory_id, args.same_as)
+    if archived is None:
+        raise ValueError(f"no memory with id {args.memory_id}")
+    return _report(args, archived, [f"Archived. Bring it back with `amnis restore {archived['id'][:8]}`."])
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    from .memory import episodic
+    from .rag.engine import get_engine
+    from .wiki.compiler import get_compiler
+
+    if args.what == "documents":
+        found = get_engine().sources(limit=args.limit, offset=args.offset)
+        lines = [f"{d['chunks'] or 0:>5} passages  {d['path']}" for d in found]
+    elif args.what == "wiki":
+        found = get_compiler().pages(limit=args.offset + args.limit)[args.offset :]
+        lines = [f"{p['last_compiled'][:10] if p['last_compiled'] else '-':>10}  {p['title']}" for p in found]
+    else:
+        found = episodic.list_sessions(limit=args.limit, offset=args.offset)
+        lines = [f"{s['last_seen'][:10]}  {s['episodes']:>4} turns  {s['session_id']}" for s in found]
+    return _report(args, {args.what: found}, lines or [f"No {args.what} yet."])
 
 
 def cmd_context(args: argparse.Namespace) -> int:
@@ -704,6 +731,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("memory_id")
     p.add_argument("--revision", type=int, help="revision number from `amnis history`")
 
+    p = add("archive", cmd_archive, "Take a fact out of recall without erasing it.")
+    p.add_argument("memory_id")
+    p.add_argument("--same-as", metavar="ID", help="the fact that says the same and stays")
+
     p = add("context", cmd_context, "Print a context block for an agent.")
     p.add_argument("query", nargs="?", default="", help="topic; omit for a profile of the user")
     p.add_argument("--max-tokens", type=_positive, default=1500)
@@ -714,6 +745,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-n", "--limit", type=_positive, default=5)
     p.add_argument("--mode", choices=["hybrid", "semantic", "keyword"], default="hybrid")
     p.add_argument("--path", metavar="PATH", help="only documents in this folder, or this file")
+
+    p = add("list", cmd_list, "List indexed documents, wiki pages, or conversations.")
+    p.add_argument("what", choices=["documents", "wiki", "conversations"])
+    p.add_argument("-n", "--limit", type=_positive, default=100)
+    p.add_argument("--offset", type=int, default=0, help="skip this many first")
 
     p = add("index", cmd_index, "Index one file.")
     p.add_argument("path")
@@ -811,6 +847,8 @@ def _known_failure(exc: Exception) -> str | None:
     """One line for a failure the user can act on; ``None`` for a bug, which keeps its traceback."""
     if isinstance(exc, (ValueError, OSError, RuntimeError)):
         return str(exc)
+    if isinstance(exc, sqlite3.Error):  # from a backup, which works below SQLAlchemy
+        return f"The database could not be read or written: {exc}."
     from sqlalchemy.exc import DBAPIError
 
     if not isinstance(exc, DBAPIError):

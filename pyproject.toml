@@ -54,7 +54,7 @@ version = {attr = "amnis.version.__version__"}
 include = ["amnis*"]
 
 [tool.setuptools.package-data]
-"amnis.server" = ["ui.html"]
+"amnis.server" = ["ui/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

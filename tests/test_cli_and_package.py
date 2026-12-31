@@ -502,3 +502,51 @@ def test_modules_load_beside_the_data_directory(tmp_path, module):
         [sys.executable, "-c", f"import {module}"], cwd=tmp_path, capture_output=True, text=True
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_listing_what_is_stored(capsys, note):
+    from amnis.memory import episodic
+
+    assert "No documents yet." in run(capsys, "list", "documents")[1]
+    note("bees.md", "# Bees\n\nA hive needs a smoker")
+    run(capsys, "index-notes")
+    run(capsys, "compile-wiki")
+    episodic.log_episode("chat-1", "user", "hello")
+    assert "bees.md" in run(capsys, "list", "documents")[1]
+    assert "Bees" in run(capsys, "list", "wiki")[1]
+    assert "chat-1" in run(capsys, "list", "conversations")[1]
+    assert json.loads(run(capsys, "list", "wiki", "--json")[1])["wiki"][0]["title"] == "Bees"
+
+
+def test_archive_command(capsys):
+    a, b = store.store("Has a red bike")["id"], store.store("Owns a red bike")["id"]
+    code, out, _ = run(capsys, "archive", a[:8], "--same-as", b[:8])
+    assert code == 0 and "amnis restore" in out
+    assert store.get_by_id(a)["superseded_by"] == b
+    assert run(capsys, "archive", "nothing-like-it")[0] == 1
+
+
+def test_settings_that_cannot_work_say_why(monkeypatch):
+    monkeypatch.setenv("AMNIS_EXTRA_NOTES_DIRS", "~/vault")
+    with pytest.raises(ValueError, match="AMNIS_EXTRA_NOTES_DIRS must be a JSON list"):
+        config_module.load()
+    monkeypatch.delenv("AMNIS_EXTRA_NOTES_DIRS")
+    monkeypatch.setenv("AMNIS_API_TOKEN", "gehéim")
+    with pytest.raises(ValueError, match="ASCII") as failure:
+        config_module.load()
+    assert "gehéim" not in str(failure.value)
+    monkeypatch.setenv("AMNIS_API_TOKEN", " s3cret\n")
+    assert config_module.load().api_token.get_secret_value() == "s3cret"
+
+
+def test_a_failing_backup_is_one_line(capsys, monkeypatch):
+    import sqlite3
+
+    from amnis import backup
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(backup, "backup", full)
+    code, _, err = run(capsys, "backup")
+    assert code == 1 and "disk is full" in err and "Traceback" not in err

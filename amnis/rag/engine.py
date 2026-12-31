@@ -69,7 +69,27 @@ def _read_text(path: Path) -> str:
         return raw.decode("utf-16", errors="replace")
     if b"\x00" in raw[:8192]:
         raise RagError(f"{path} looks like a binary file")
-    return raw.decode("utf-8-sig", errors="replace")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("utf-8-sig", errors="replace")
+    # One broken byte in a UTF-8 file, or a file in the old encoding of Windows?
+    if any(ord(c) > 127 and c != "\ufffd" for c in text):
+        return text
+    return raw.decode("cp1252", errors="replace")
+
+
+def _place(path: str | Path) -> Path:
+    """Where a file is recorded: under the name it has inside a notes or wiki directory.
+
+    Elsewhere, and for a file that is in none of them, that is where its links lead.
+    """
+    given = Path(os.path.abspath(Path(path).expanduser()))
+    for root in _roots():
+        for base in (Path(os.path.abspath(root)), Path(root).resolve()):
+            if base in given.parents:
+                return Path(root).resolve() / given.relative_to(base)
+    return given.resolve()
 
 
 def _roots() -> list[Path]:
@@ -139,11 +159,16 @@ class RagEngine:
         """
         if origin not in ORIGINS:
             raise RagError(f"origin must be one of {', '.join(ORIGINS)}, got {origin!r}")
-        path = Path(file_path).expanduser()
+        path = Path(os.path.abspath(Path(file_path).expanduser()))
         if not path.exists():
             raise RagError(f"File not found: {file_path}")
+        if path.is_dir():
+            raise RagError(
+                f"{file_path} is a folder, not a regular file. Name it in AMNIS_EXTRA_NOTES_DIRS='[\"{path}\"]' and index the notes."
+            )
         if not path.is_file():
             raise RagError(f"Not a regular file: {file_path}")
+        source = listed_as or str(_place(path))
         path = path.resolve()
         stamp = _stamp(path)
         try:
@@ -151,7 +176,6 @@ class RagEngine:
         except OSError as exc:
             raise RagError(f"Could not read {file_path}: {exc}") from exc
 
-        source = listed_as or str(path)
         if is_generated(text):
             # Memories and compiled pages are searchable themselves. A second
             # copy would let the wiki cite itself and outlive ``forget``.
@@ -287,6 +311,12 @@ class RagEngine:
             # Recorded where it was found, not where a link leads, so that it is
             # dropped when the link goes.
             present.add(str(path))
+            try:
+                str(path).encode()
+            except UnicodeEncodeError:
+                report["total_found"] += 1
+                report["errors"].append(f"{os.fsencode(path)!r}: the file name is not valid UTF-8; rename it")
+                continue
             # The wiki may live inside a notes directory; its pages stay wiki pages.
             kind = "wiki" if wiki in path.parents else origin
             if str(path) in unchanged and unchanged[str(path)] == (_stamp(path), kind):
@@ -453,6 +483,43 @@ class RagEngine:
                 "chunks": [
                     {"chunk": r[0], "heading": r[1].partition(" > ")[2], "content": r[2]} for r in rows
                 ],
+            }
+
+    def text(self, source: str) -> dict | None:
+        """A whole document as it is indexed, put together from its passages.
+
+        Read from the index and not from the disk, so it shows what searches can find.
+        """
+        with session_scope() as session:
+            document = session.scalar(select(IndexedDocument).where(IndexedDocument.path == source))
+            if document is None:
+                return None
+            rows = (
+                session.connection()
+                .exec_driver_sql(
+                    "SELECT position, title, body FROM items WHERE doc_id = ? ORDER BY position",
+                    (document.id,),
+                )
+                .fetchall()
+            )
+            passages: list[dict] = []
+            previous, heading = "", None
+            for position, title, body in rows:
+                here = title.partition(" > ")[2]
+                first, gap, rest = body.partition("\n\n")
+                if here == heading and " ".join(previous.split()).endswith(" ".join(first.split())):
+                    body = rest if gap else ""  # the overlap with the passage before
+                passages.append(
+                    {"chunk": position, "heading": here if here != heading else "", "content": body}
+                )
+                previous, heading = body or previous, here
+            return {
+                "source": document.path,
+                "title": document.title,
+                "origin": document.origin,
+                "size": document.file_size,
+                "last_indexed": document.last_indexed.isoformat() if document.last_indexed else None,
+                "passages": passages,
             }
 
     # ─── inspection ────────────────────────────────────────────────────

@@ -23,14 +23,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import OperationalError
 
 from .. import embedding, files, retrieval, vectors
 from ..config import config
 from ..database import ConversationLog, MemoryFact, MemoryRevision, get_engine, scrub, session_scope
 from ..files import make_private_dir, write_private
-from ..text import content_words, coverage, normalise, snippet
+from ..text import content_words, coverage, normalise, snippet, storable
 
 logger = logging.getLogger(__name__)
 
@@ -75,15 +75,17 @@ def clean_category(value: str | None) -> str:
 
 def clean_tags(tags: Iterable[str] | None) -> list[str]:
     seen: dict[str, str] = {}
+    if isinstance(tags, str):
+        tags = tags.split(",")
     for tag in tags or []:
-        text = re.sub(r"\s+", " ", str(tag)).strip().lstrip("#")[:64]
+        text = re.sub(r"\s+", " ", storable(str(tag))).strip().lstrip("#")[:64]
         if text:
             seen.setdefault(text.casefold(), text)
     return list(seen.values())
 
 
 def clean_fact(fact: str | None) -> str:
-    text = (fact or "").strip()
+    text = storable(fact or "").strip()
     if not text:
         raise ValueError("fact must not be empty")
     if len(text) > MAX_FACT_CHARS:
@@ -177,6 +179,26 @@ def _delete_mirrors(memory_ids: Iterable[str], keep: str | None = None) -> None:
             logger.warning("Could not delete %s: %s", path, exc)
 
 
+def _delete_moved_mirror(memory_id: str, recorded: str) -> bool:
+    """Delete a mirror written before the wiki directory was changed. False if it is still there.
+
+    The recorded path alone is no reason to delete a file: it has to say that it is this mirror.
+    """
+    path = Path(recorded)
+    try:
+        if not path.is_file():
+            return True
+        text = path.read_text(encoding="utf-8", errors="replace")
+        written_for = files.mirrored_id(text)
+        if not files.is_generated_mirror(text) or not memory_id.startswith(written_for or "-"):
+            return True  # another file has taken that name
+        path.unlink()
+        return True
+    except OSError as exc:
+        logger.warning("Could not delete %s: %s", path, exc)
+        return False
+
+
 def _write_mirror(memory: dict, new: bool = False) -> None:
     """Keep one readable markdown file per active memory. Best effort."""
     if not config.mirror_memories:
@@ -246,11 +268,29 @@ def retire(
 ) -> None:
     """Take a fact out of recall without deleting it. It held true ``until`` then, or now."""
     now = datetime.now(UTC)
+    if _is_upcoming(entry, now):
+        twin = superseded_by if status == "archived" else None
+        _call_off(session, entry, twin, now)
     record_revision(session, entry, "supersede" if status == "superseded" else "archive", note)
     entry.status = status
     entry.superseded_by = superseded_by
-    entry.valid_to = entry.valid_to or until or now
+    entry.valid_to = min(filter(None, (entry.valid_to, until or now)))
     entry.updated_at = now
+
+
+def _call_off(session, entry: MemoryFact, twin: str | None, now: datetime) -> None:
+    """What a fact was going to replace stays true if that fact is retired before it begins.
+
+    Unless it was merged into a ``twin``, which then takes over at the same time.
+    """
+    for old in session.scalars(
+        select(MemoryFact).where(MemoryFact.superseded_by == entry.id, MemoryFact.status == "active")
+    ):
+        if twin and old.id != twin:
+            old.superseded_by, old.updated_at = twin, now
+            continue
+        record_revision(session, old, "update", "its replacement was called off")
+        old.superseded_by, old.valid_to, old.updated_at = None, None, now
 
 
 # ─── Write ─────────────────────────────────────────────────────────────
@@ -296,6 +336,7 @@ def store(
     confidence = float(_clamp(float(confidence), 0.0, 1.0))
     expiry_at = parse_time(expiry, "expiry", end_of_day=True)
     starts_at = parse_time(valid_from, "valid_from")
+    _check_dates(starts_at, expiry_at)
 
     replaced: list[str] = []
     for ref in supersedes or []:
@@ -482,6 +523,8 @@ def update(memory_id: str, **fields) -> dict | None:
         changed = {k: v for k, v in cleaned.items() if getattr(entry, k) != v}
         revived: list[dict] = []
         settled: list[str] = []
+        if changed.keys() & {"valid_from", "expiry"}:
+            _check_dates(changed.get("valid_from", entry.valid_from), changed.get("expiry", entry.expiry))
         if changed:
             record_revision(session, entry, "update")
             if "valid_from" in changed:
@@ -534,13 +577,17 @@ def erase(memory_ids: Iterable[str], look_elsewhere: bool = True) -> dict:
     texts: dict[str, None] = {}
     erased: list[str] = []
     no_theme: list[str] = []
+    mirrors: dict[str, str] = {}
     with session_scope() as session:
-        twins = session.scalars(
-            select(MemoryFact.id).where(
-                MemoryFact.superseded_by.in_(requested), MemoryFact.status == "archived"
-            )
-        ).all()
-        doomed = [*requested, *(t for t in twins if t not in requested)]
+        doomed, latest = list(requested), requested
+        while latest:  # a twin may have absorbed others before it was merged itself
+            twins = session.scalars(
+                select(MemoryFact.id).where(
+                    MemoryFact.superseded_by.in_(latest), MemoryFact.status == "archived"
+                )
+            ).all()
+            latest = [t for t in twins if t not in doomed]
+            doomed += latest
         earlier = [
             {"id": row.id, "fact": row.fact[:300]}
             for row in session.scalars(
@@ -552,6 +599,8 @@ def erase(memory_ids: Iterable[str], look_elsewhere: bool = True) -> dict:
             if entry is None:
                 continue
             erased.append(memory_id)
+            if entry.wiki_path:
+                mirrors[memory_id] = entry.wiki_path
             if entry.category == "theme" and entry.context:
                 no_theme.append(entry.context)
             texts[entry.fact] = None
@@ -567,6 +616,7 @@ def erase(memory_ids: Iterable[str], look_elsewhere: bool = True) -> dict:
     if not erased:
         return report
     _delete_mirrors(erased)
+    left = [path for i, path in mirrors.items() if not _delete_moved_mirror(i, path)]
     if no_theme:
         from .consolidation import remember_no_theme
 
@@ -582,6 +632,8 @@ def erase(memory_ids: Iterable[str], look_elsewhere: bool = True) -> dict:
         report["earlier_versions"] = earlier
     if look_elsewhere:
         elsewhere = _mentions(texts, {m["id"] for m in earlier}, erased)
+        if left:
+            elsewhere["files"] = list(dict.fromkeys([*elsewhere.get("files", []), *left]))
         if elsewhere:
             report["still_in"] = elsewhere
     return report
@@ -633,6 +685,13 @@ def _mentions(texts: Iterable[str], listed: set[str], erased: Iterable[str] = ()
                     (said.casefold(),),
                 ):
                     add(*row, about)
+                # The earlier wording of another fact, which its history keeps.
+                for memory_id, earlier in conn.exec_driver_sql(
+                    "SELECT memory_id, json_extract(before, '$.fact') FROM memory_revisions "
+                    "WHERE instr(casefold(json_extract(before, '$.fact')), ?) > 0",
+                    (said.casefold(),),
+                ):
+                    add("memory", memory_id, None, earlier, about)
             for hit in hits:
                 path = conn.exec_driver_sql(
                     "SELECT path FROM indexed_documents WHERE id = ?", (hit.doc_id,)
@@ -765,6 +824,55 @@ def _settle(session, now: datetime) -> list[str]:
     return [entry.id for entry in due]
 
 
+def archive(memory_id: str, same_as: str | None = None) -> dict | None:
+    """Take a fact out of recall without erasing it; ``restore`` brings it back.
+
+    ``same_as`` names an active fact that says the same and takes this one's place.
+    """
+    full, twin = resolve_id(memory_id), resolve_id(same_as) if same_as else None
+    if full is None:
+        return None
+    if same_as and twin in (None, full):
+        raise ValueError(f"no other memory with id {same_as}")
+    with session_scope() as session:
+        entry = session.get(MemoryFact, full)
+        if twin and session.get(MemoryFact, twin).status != "active":
+            raise ValueError(f"memory {twin} is not active, so it cannot take the place of another")
+        if entry.status == "active":
+            retire(
+                session, entry, "archived", "same as another fact" if twin else "by hand", superseded_by=twin
+            )
+            session.flush()
+        result = _fact_to_dict(entry)
+    _delete_mirrors([full])
+    return result
+
+
+def replace(memory_id: str, by: str) -> dict | None:
+    """Record that one stored fact took the place of another, as ``supersedes`` does for a new one."""
+    old_id, new_id = resolve_id(memory_id), resolve_id(by)
+    if old_id is None:
+        return None
+    if new_id in (None, old_id):
+        raise ValueError(f"no other memory with id {by}")
+    now = datetime.now(UTC)
+    with session_scope() as session:
+        old, new = session.get(MemoryFact, old_id), session.get(MemoryFact, new_id)
+        if old.status != "active" or new.status != "active":
+            raise ValueError("both memories must be active")
+        later = _is_upcoming(new, now)
+        if later:
+            record_revision(session, old, "supersede", "a newer fact takes over later")
+            old.superseded_by, old.valid_to, old.updated_at = new_id, new.valid_from, now
+        else:
+            retire(session, old, "superseded", "replaced by a newer fact", superseded_by=new_id)
+        session.flush()
+        result = _fact_to_dict(old)
+    if not later:
+        _delete_mirrors([old_id])
+    return result
+
+
 def restore(memory_id: str, revision: int | None = None) -> dict | None:
     """Bring back an archived or superseded fact, or an earlier version of one."""
     full = resolve_id(memory_id)
@@ -886,6 +994,13 @@ def _conditions(
     return " AND ".join(sql) or "1", tuple(params)
 
 
+def _check_dates(starts_at: datetime | None, expiry: datetime | None) -> None:
+    if starts_at and expiry and starts_at > expiry:
+        raise ValueError(
+            f"valid_from ({starts_at.date()}) is after expiry ({expiry.date()}), so this would never be true"
+        )
+
+
 def _is_upcoming(memory: MemoryFact, now: datetime) -> bool:
     return memory.status == "active" and memory.valid_from is not None and memory.valid_from > now
 
@@ -904,7 +1019,11 @@ def _prior(memory: MemoryFact, now: datetime) -> float:
     return (1.0 + 0.08 * importance + 0.04 * recency) * trust
 
 
-_ORDERS = {"importance": "m.importance DESC, m.timestamp DESC", "recent": "m.timestamp DESC"}
+_ORDERS = {
+    "importance": "m.importance DESC, m.timestamp DESC",
+    "recent": "m.timestamp DESC",
+    "used": "m.access_count DESC, m.importance DESC",
+}
 
 
 def recall(
@@ -924,7 +1043,7 @@ def recall(
 
     ``status=None`` includes superseded and archived facts. ``as_of`` answers
     "what was true then". ``touch=False`` reads without counting as use, for
-    browsing and internal callers. ``order`` ("importance" or "recent") applies
+    browsing and internal callers. ``order`` ("importance", "recent", or "used") applies
     without a query; with one, the best match comes first.
     """
     if order not in _ORDERS:
@@ -1042,8 +1161,10 @@ def count(
     min_importance: int = 0,
     tags: list | None = None,
     status: str | None = "active",
+    as_of: str | datetime | None = None,
 ) -> int:
-    where, params = _conditions(category, min_importance, tags, status, None)
+    moment = parse_time(as_of, "as_of", end_of_day=True)
+    where, params = _conditions(category, min_importance, tags, status, moment)
     with get_engine().connect() as conn:
         return int(
             conn.exec_driver_sql(f"SELECT COUNT(*) FROM memory_facts m WHERE {where}", params).scalar() or 0
@@ -1078,6 +1199,32 @@ def categories() -> dict[str, int]:
             .order_by(func.count().desc(), MemoryFact.category)
         ).all()
         return {category: n for category, n in rows}
+
+
+def ahead(days: int = 60, limit: int = 6) -> list[dict]:
+    """Facts that start or stop being true within the next ``days``, the nearest first."""
+    now = datetime.now(UTC)
+    until = now + timedelta(days=days)
+    with session_scope() as session:
+        rows = session.scalars(
+            select(MemoryFact).where(
+                MemoryFact.status == "active",
+                or_(MemoryFact.valid_from.between(now, until), MemoryFact.expiry.between(now, until)),
+            )
+        ).all()
+        rows.sort(key=lambda r: min(t for t in (r.valid_from, r.expiry) if t and t > now))
+        return [_fact_to_dict(r) for r in rows[: max(1, limit)]]
+
+
+def tags(limit: int = 200) -> dict[str, int]:
+    """Tags of active facts, the most used first. Spellings that differ in case count as one."""
+    with get_engine().connect() as conn:
+        rows = conn.exec_driver_sql(
+            "SELECT MIN(t.value), COUNT(*) AS n FROM memory_facts m, json_each(COALESCE(m.tags, '[]')) t "
+            "WHERE m.status = 'active' GROUP BY casefold(t.value) ORDER BY n DESC, casefold(t.value) LIMIT ?",
+            (max(1, limit),),
+        ).fetchall()
+    return {tag: n for tag, n in rows}
 
 
 def stats() -> dict:

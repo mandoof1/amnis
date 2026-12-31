@@ -60,10 +60,25 @@ _LASTING = (
     r"|database|repo(?:sitory)?|website|blog|domain|project|language|tongue|time ?zone|favou?rite|hobby|hobbies"
     r"|diet|allergy|allergies|height|weight|size|school|university|degree|bank|budget|pronouns|religion|goal)"
 )
+_CONDITIONS = (
+    r"(?:asthma|adhd|autism|diabetes|epilepsy|migraines?|arthritis|dyslexia|tinnitus|insomnia|twins?)"
+)
 _USER_PATTERNS = [
     re.compile(
-        rf"\b(?:i|we)\s+(?:(?:always|never|usually|mostly|also|really|currently|don['’]?t|do not)\s+)?"
-        rf"{_STATE_VERBS}\b",
+        rf"\b(?:i|we)\s+(?:(?:always|never|no longer|usually|mostly|also|really|currently|don['’]?t|do not)\s+)?"
+        rf"(?!have\b){_STATE_VERBS}\b",
+        re.I,
+    ),
+    # People have pets and children for years, and a segfault until lunch.
+    re.compile(
+        rf"\b(?:i|we)\s+(?:(?:also|still|currently|don['’]?t|do not)\s+)?have\s+"
+        rf"(?:(?!(?:in|on|at|with|for|from|of|to|and|or|but)\b)[\w'’.-]+\s+){{0,4}}(?:{_LASTING}|{_CONDITIONS})s?\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:i|we)(?:['’]ve| have) been (?!an? (?:bit|little|lot|while)\b)"
+        rf"(?:an?\s|{_TRAITS}\b|living\s|working\s(?:as|at|for)\s)[^.!?]*"
+        r"\b(?:since (?:\w+ )?\d{4}|since (?:childhood|birth|i was)|for (?:[\w-]+ ){1,3}(?:years|decades))\b",
         re.I,
     ),
     re.compile(
@@ -111,6 +126,15 @@ _NOT_THE_USER = re.compile(
 # List items, quotes, tables, headings, fences.
 _MARKUP = re.compile(r"^\s*(?:(?:[-*+>]|\d+[.)])\s|```|~~~|\||#{1,6}\s)")
 _REJECT_PATTERNS = [
+    # "I run pytest and get an ImportError" reports what happened.
+    re.compile(
+        r"\b(?:and|but|then|so)\s+(?:(?:i|we|it|that|this|(?:the|my) \w+)\s+)?(?:(?:still|always|just|then|only|now)\s+)*"
+        r"(?:(?:returns?|fails?|failed|exits?|exited|says|crash(?:es|ed)?|throws?|threw|hangs?|prints?|complains?|errors?)\b"
+        r"|(?:doesn|won|didn)['’]?t (?:work|start|build|run|compile|load)\b"
+        r"|(?:gets?|got|sees?|saw)\s+(?:[\w'’-]+\s+){0,3}?[\w.-]*(?:error|exception|traceback|segfault|crash|timeout|warning|nothing"
+        r"|null|none|undefined|nan|garbage|\b[45]\d\d)\b)",
+        re.I,
+    ),
     re.compile(r"\b(?:you|i|we) (?:should|could|can|might|may|must|will|would|shall)\b", re.I),
     re.compile(r"\b(?:i'll|we'll|you'll|i'd|we'd|you'd)\b", re.I),
     re.compile(
@@ -129,7 +153,7 @@ _REJECT_PATTERNS = [
     # Requests and passing states, not durable facts.
     re.compile(r"\b(?:running (?:into|late|out|low|behind)|working on (?:it|this|that|these|those))\b", re.I),
     re.compile(
-        r"\b(?:i|we)(?:['’]ve| have) (?:tried|been|seen|got|had|done|already|just|no|any|some|\w+ed (?:it|this|that))\b",
+        r"\b(?:i|we)(?:['’]ve| have) (?:tried|seen|had|done|already|just|any|some|\w+ed (?:it|this|that))\b",
         re.I,
     ),
     re.compile(
@@ -477,6 +501,21 @@ def consolidate_recent(limit: int | None = None) -> dict:
 _THEME_SYSTEM = """You find the pattern behind related notes in an assistant's memory.
 Write ONE sentence stating what they add up to about the user or their work. Use only what the notes say.
 No preamble. If they share no real pattern, answer exactly: NONE"""
+
+
+def facts_from(session_id: str) -> list[dict]:
+    """Facts that consolidation took from a conversation, in any state."""
+    with session_scope() as session:
+        return [
+            store._fact_to_dict(entry)
+            for entry in session.scalars(
+                select(MemoryFact)
+                .where(
+                    MemoryFact.source == "consolidation", MemoryFact.context == f"From session {session_id}"
+                )
+                .order_by(MemoryFact.timestamp)
+            )
+        ]
 
 
 def _can_synthesise() -> bool:

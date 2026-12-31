@@ -578,3 +578,146 @@ def test_equal_scores_are_not_stretched_apart(monkeypatch):
         ]
     scores = [m["similarity"] and m["score"] for m in store.recall("gamma")]
     assert scores[1] > 0.9 * scores[0]
+
+
+# ─── planned replacements ──────────────────────────────────────────────
+
+
+def _soon(days: float = 30) -> str:
+    return (datetime.now(UTC) + timedelta(days=days)).isoformat()
+
+
+@pytest.mark.parametrize("how", ["archive", "supersede", "forget"])
+def test_a_plan_that_is_dropped_ends_nothing(how):
+    home = store.store("Lives in Oslo")["id"]
+    plan = store.store("Lives in Bergen", supersedes=[home], valid_from=_soon())["id"]
+    assert store.get_by_id(home)["valid_to"]
+    if how == "archive":
+        store.archive(plan)
+    elif how == "forget":
+        store.forget(plan)
+    else:
+        store.store("The move to Bergen is off", supersedes=[plan])
+    kept = store.get_by_id(home)
+    assert (kept["status"], kept["valid_to"], kept["superseded_by"]) == ("active", None, None)
+
+
+def test_a_merged_plan_still_comes():
+    home = store.store("Lives in Oslo")["id"]
+    plan = store.store("Lives in Bergen", supersedes=[home], valid_from=_soon())["id"]
+    twin = store.store("Will live in Bergen", valid_from=_soon())["id"]
+    store.archive(plan, same_as=twin)
+    kept = store.get_by_id(home)
+    assert kept["superseded_by"] == twin and kept["valid_to"]
+
+
+def test_ending_early_moves_the_end():
+    job = store.store("Works at Initech")["id"]
+    store.store("Works at Globex", supersedes=[job], valid_from=_soon())
+    store.store("Is between jobs", supersedes=[job])
+    assert store.get_by_id(job)["valid_to"] < _soon(1)
+
+
+def test_dates_must_leave_room_for_the_fact():
+    with pytest.raises(ValueError, match="after expiry"):
+        store.store("Impossible", valid_from="2030-02-01", expiry="2030-01-01")
+    made = store.store("Possible", expiry="2030-01-01")["id"]
+    with pytest.raises(ValueError, match="after expiry"):
+        store.update(made, valid_from="2030-02-01")
+    assert store.update(made, valid_from="2030-02-01", expiry="2030-03-01")
+
+
+def test_a_merge_keeps_the_earlier_beginning():
+    a = store.store("The office is in Berlin")["id"]
+    with session_scope() as session:  # recorded before the twin that knows since when
+        session.add(MemoryFact(
+            id="twin", fact="The office is in Berlin.", category="fact", importance=5, source="agent", tags=[],
+            confidence=1.0, timestamp=datetime.now(UTC), last_accessed=datetime.now(UTC), access_count=0,
+            valid_from=datetime(2020, 5, 1, tzinfo=UTC), status="active",
+        ))  # fmt: skip
+    assert pruning.merge_duplicates()["merged"] == 1
+    kept = [m for m in store.all_memories() if m["status"] == "active"]
+    assert len(kept) == 1 and kept[0]["valid_from"][:10] == "2020-05-01"
+    assert a in (kept[0]["id"], *(m["id"] for m in store.all_memories(status="archived")))
+
+
+def test_a_letter_is_not_an_article():
+    assert not pruning.says_the_same("Takes vitamin A", "Takes vitamin")
+    assert pruning.says_the_same("Has a cat", "Has the cat")
+
+
+# ─── erasing ───────────────────────────────────────────────────────────
+
+
+def test_forgetting_reaches_a_mirror_from_before_the_wiki_moved(env, tmp_path, monkeypatch):
+    env.mirror_memories = True
+    secret, other = store.store("The code word is heron")["id"], store.store("Something else")["id"]
+    old = Path(store.get_by_id(secret)["wiki_path"])
+    bystander = Path(store.get_by_id(other)["wiki_path"])
+    assert old.exists()
+    monkeypatch.setattr(env, "wiki_facts_dir", tmp_path / "elsewhere")
+    store.forget(secret)
+    assert not old.exists() and bystander.exists()
+
+
+def test_a_recorded_path_alone_deletes_nothing(env, tmp_path):
+    precious = tmp_path / "precious.md"
+    precious.write_text("# My own file")
+    made = store.store("Something")["id"]
+    with session_scope() as session:
+        session.get(MemoryFact, made).wiki_path = str(precious)
+    store.forget(made)
+    assert precious.exists()
+
+
+def test_forgetting_names_facts_whose_history_says_it():
+    other = store.store("The door code is 4711 at home")["id"]
+    store.update(other, fact="The door opens with a key")
+    gone = store.store("The door code is 4711")["id"]
+    still = store.forget(gone)["still_in"]["memories"]
+    assert [m["id"] for m in still] == [other] and "4711" in still[0]["text"]
+
+
+def test_forgetting_takes_twins_of_twins_along():
+    a, b, c = (store.store(f)["id"] for f in ("Has a red bike", "Owns a red bike", "Rides a red bike"))
+    store.archive(a, same_as=b)
+    store.archive(b, same_as=c)
+    report = store.forget(c)
+    assert "earlier_versions" not in report
+    assert store.get_by_id(a) is None and store.get_by_id(b) is None
+
+
+# ─── input ─────────────────────────────────────────────────────────────
+
+
+def test_odd_input_is_cleaned():
+    made = store.store("Half a pair \ud83d here", tags="work, home")
+    assert made["fact"] == "Half a pair ? here" and made["tags"] == ["work", "home"]
+
+
+def test_a_question_mark_in_the_path(env, tmp_path):
+    from amnis.database import reset_engine
+
+    reset_engine()
+    env.memory_db = tmp_path / "what?" / "memory.db"
+    env.memory_db.parent.mkdir()
+    store.store("Kept where it was asked to be")
+    reset_engine()
+    assert env.memory_db.stat().st_size > 0 and not (tmp_path / "what").exists()
+
+
+def test_searching_goes_on_while_another_program_writes(env):
+    store.store("The lighthouse keeper is called Ida")
+    with session_scope() as session:  # not embedded yet
+        session.connection().exec_driver_sql("DELETE FROM vectors")
+    vectors._known_size.clear()
+    writer = sqlite3.connect(env.memory_db, isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        started = time.monotonic()
+        found = store.recall("lighthouse")
+        assert found and time.monotonic() - started < 5
+    finally:
+        writer.execute("ROLLBACK")
+        writer.close()
+    assert vectors.pending(("memory",)) in (0, 1)

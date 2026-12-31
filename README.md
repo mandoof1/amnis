@@ -127,9 +127,11 @@ Every command accepts `--json`; `amnis <command> --help` lists its options.
 | `update ID [--fact …]` | Correct a fact |
 | `forget ID` | Erase a fact and its history, or one logged turn, and list what else says the same |
 | `history ID` | Earlier versions of a fact |
+| `archive ID [--same-as ID]` | Take a fact out of recall without erasing it |
 | `restore ID [--revision N]` | Bring back an archived fact or an earlier version |
 | `context ["topic"] [--max-tokens N]` | Print a context block for an agent |
 | `search "query" [--mode hybrid\|semantic\|keyword] [--path FOLDER]` | Search documents |
+| `list documents\|wiki\|conversations` | List what is stored besides facts |
 | `index PATH` | Index one file |
 | `unindex PATH` | Drop a file, or everything below a folder, from the index |
 | `index-notes` | Bring the index up to date with the notes directories |
@@ -154,13 +156,24 @@ Every command accepts `--json`; `amnis <command> --help` lists its options.
 
 ## Dashboard
 
-![Knowledge graph](assets/screenshots/graph.png)
+`amnis web` opens on a river: every fact that is true flows in it, coloured by kind, from the first one stored to
+today. Drag the marker back to see what was true on any earlier day. The small lakes beside it are facts that were
+replaced.
 
-`amnis web` serves seven views: dashboard, memories (with history and restore), document search, graph, wiki,
-episodes, and maintenance. `Ctrl K` opens the command palette, `1` to `7` switch views, `n` adds a memory, `/`
-searches.
+![Facts, with one opened](assets/screenshots/facts.png)
 
-It is a single HTML file without external scripts, fonts, or requests.
+- **Facts** are edited in place, with every earlier version one click away. Several can be tagged, moved, or archived
+  at once.
+- **Library** holds the wiki and your notes, readable and linked to each other.
+- **Conversations** shows what was said, and which facts came out of it.
+- **Map** draws what is connected: shared tags, pages, links between notes, and facts close in meaning.
+- **Upkeep** checks the indexes and asks about facts that look alike.
+- **Search** covers all of it, and shows the exact text an agent would get for the same words.
+
+`/` searches, `Ctrl K` opens the commands, `n` adds a fact, `1` to `6` switch sections, and `?` lists the rest. An open
+page follows along while agents write. It works on a phone, in light and dark, and loads nothing from other servers.
+
+![Map of a memory](assets/screenshots/map.png)
 
 To start it with your session, create `~/.config/systemd/user/amnis-web.service`:
 

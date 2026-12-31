@@ -122,10 +122,12 @@ def recall_episodes(
     outcome: str | None = None,
     max_chars: int = 1000,
     offset: int = 0,
+    oldest_first: bool = False,
 ) -> list[dict]:
-    """Past turns: newest first, or best match first when ``query`` is given."""
+    """Past turns: newest first unless ``oldest_first``, or best match first when ``query`` is given."""
     limit, offset = max(1, limit), max(0, offset)
     where, params = _conditions(session_id, topic, role, since, until, outcome)
+    direction = "ASC" if oldest_first else "DESC"
 
     hits: dict[str, retrieval.Hit] = {}
     if query and query.strip():
@@ -145,7 +147,7 @@ def recall_episodes(
                 r[0]
                 for r in session.connection().exec_driver_sql(
                     f"SELECT e.id FROM conversation_logs e WHERE {where} "
-                    "ORDER BY e.timestamp DESC, e.rowid DESC LIMIT ? OFFSET ?",
+                    f"ORDER BY e.timestamp {direction}, e.rowid {direction} LIMIT ? OFFSET ?",
                     (*params, limit, offset),
                 )
             ]
@@ -232,19 +234,52 @@ def get_session_summary(session_id: str) -> dict:
         return report
 
 
-def list_sessions(limit: int = 25) -> list[dict]:
+def unread(session_id: str) -> int:
+    """How many turns of a conversation were not read for facts yet."""
+    with session_scope() as session:
+        return session.scalar(
+            select(func.count()).where(
+                ConversationLog.session_id == session_id, ConversationLog.consolidated_at.is_(None)
+            )
+        )
+
+
+def list_sessions(limit: int = 25, offset: int = 0) -> list[dict]:
+    """Conversations, the latest first, each with the words it began with."""
     with session_scope() as session:
         latest = func.max(ConversationLog.timestamp)
         rows = session.execute(
-            select(ConversationLog.session_id, func.count(), latest)
+            select(
+                ConversationLog.session_id,
+                func.count(),
+                func.min(ConversationLog.timestamp),
+                latest,
+                func.count(ConversationLog.consolidated_at),
+            )
             .group_by(ConversationLog.session_id)
-            .order_by(latest.desc())
+            .order_by(latest.desc(), ConversationLog.session_id)
             .limit(max(1, limit))
+            .offset(max(0, offset))
         ).all()
-        return [
-            {"session_id": sid, "episodes": n, "last_seen": last.isoformat() if last else None}
-            for sid, n, last in rows
-        ]
+        sessions = []
+        for session_id, turns, first, last, read in rows:
+            opening = session.scalar(
+                select(ConversationLog.content)
+                .where(ConversationLog.session_id == session_id)
+                .order_by(ConversationLog.role != "user", ConversationLog.timestamp)
+                .limit(1)
+            )
+            sessions.append(
+                {
+                    "session_id": session_id,
+                    "episodes": turns,
+                    "first_seen": first.isoformat() if first else None,
+                    "last_seen": last.isoformat() if last else None,
+                    "unread": turns - read,
+                    "opening": snippet(" ".join((opening or "").split()), max_chars=140),
+                }
+            )
+        return sessions
 
 
 def prune_old_episodes(days: int | None = None) -> int:
@@ -317,4 +352,5 @@ def _episode_to_dict(ep: ConversationLog, query: str = "", max_chars: int = 1000
         "outcome": ep.outcome,
         "results": ep.results,
         "timestamp": ep.timestamp.isoformat() if ep.timestamp else None,
+        "consolidated": ep.consolidated_at is not None,
     }

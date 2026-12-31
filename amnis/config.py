@@ -7,12 +7,13 @@ Every path derives from ``data_dir`` unless explicitly overridden, so setting
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Literal
 
 from dotenv import dotenv_values
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, SettingsConfigDict, SettingsError
 
 _DEFAULT_DATA_DIR = Path.home() / "amnis" / "data"
 
@@ -39,6 +40,7 @@ class AmnisConfig(BaseSettings):
         env_ignore_empty=True,  # AMNIS_DATA_DIR= must not mean the current directory
         extra="ignore",
         validate_assignment=False,
+        hide_input_in_errors=True,  # it may be a token
     )
 
     # ─── Paths ────────────────────────────────────────────────────────
@@ -130,7 +132,15 @@ class AmnisConfig(BaseSettings):
     @field_validator("api_token", "embedding_api_key", "llm_api_key", mode="after")
     @classmethod
     def _blank_secret_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
-        return value if value and value.get_secret_value().strip() else None
+        text = value.get_secret_value().strip() if value else ""
+        return SecretStr(text) if text else None
+
+    @field_validator("api_token", mode="after")
+    @classmethod
+    def _token_fits_a_header(cls, value: SecretStr | None) -> SecretStr | None:
+        if value and not (value.get_secret_value().isascii() and value.get_secret_value().isprintable()):
+            raise ValueError("a token travels in an HTTP header, so it may only hold ASCII characters")
+        return value
 
     @field_validator("index_extensions", mode="after")
     @classmethod
@@ -196,6 +206,10 @@ def load() -> AmnisConfig:
     path = env_file()
     try:
         return AmnisConfig(_env_file=path)
+    except SettingsError as exc:
+        found = re.search(r'field "(\w+)"', str(exc))
+        name = f"AMNIS_{found.group(1).upper()}" if found else "A setting"
+        raise ValueError(f"""{name} must be a JSON list, such as {name}='["first", "second"]'""") from exc
     except UnicodeDecodeError as exc:
         raise ValueError(f"{path} is not a UTF-8 text file: {exc}") from exc
     except OSError as exc:

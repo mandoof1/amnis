@@ -42,7 +42,7 @@ from sqlalchemy import (
     event,
     inspect,
 )
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.engine import URL, Connection, Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 from sqlalchemy.types import TypeDecorator
@@ -607,7 +607,7 @@ def get_engine() -> Engine:
     """The process-wide engine, creating or upgrading the schema on first use."""
     global _engine, _engine_url, _session_factory
 
-    url = f"sqlite:///{config.memory_db}"
+    url = str(config.memory_db)
     if _engine is not None and _engine_url == url:
         return _engine
 
@@ -621,7 +621,11 @@ def get_engine() -> Engine:
         _create_private(db)
         # A fixed limit would make a burst of requests wait for each other's
         # connections; SQLite connections are cheap, so there is none.
-        engine = create_engine(url, connect_args={"timeout": BUSY_TIMEOUT_MS / 1000}, max_overflow=-1)
+        engine = create_engine(
+            URL.create("sqlite", database=url),
+            connect_args={"timeout": BUSY_TIMEOUT_MS / 1000},
+            max_overflow=-1,
+        )
         event.listen(engine, "connect", _configure_connection)
         try:
             _enable_wal(engine)

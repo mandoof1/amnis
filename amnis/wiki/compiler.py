@@ -306,7 +306,7 @@ class WikiCompiler:
         text = read(path)
         if not is_generated_page(text):
             return False
-        return is_sealed(text) or content is None or _flat(text) == _flat(content)
+        return is_sealed(text) or (content is not None and _flat(text) == _flat(content))
 
     def _file_for(self, session, page: WikiPage) -> str:
         """The name to write a page under, never that of a file someone else wrote.
@@ -426,7 +426,10 @@ class WikiCompiler:
             make_private_dir(config.wiki_dir)
             for name in _INDEX_FILES:
                 path = Path(config.wiki_dir) / name
-                if not path.exists() or is_generated_page(read(path)):
+                text = read(path)
+                # 0.2 wrote an index without a checksum, under this heading.
+                ours = is_sealed(text) or text.startswith("# Amnis Wiki Index")
+                if not path.exists() or (ours and is_generated_page(text)):
                     write_private(path, seal("\n".join(lines)))
                     break
         except OSError as exc:

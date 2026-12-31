@@ -415,3 +415,41 @@ def test_unclosed_code_fences_are_read_quickly():
     started = time.perf_counter()
     assert consolidation.extract_candidates(text, "user")
     assert time.perf_counter() - started < 3
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "I no longer eat meat",
+        "I've been a vegetarian since 2010",
+        "I have been living in Dubai for ten years",
+        "I have two kids and a dog",
+        "We have a NAS in the basement",
+        "I have asthma",
+        "I use Arch on my laptop",
+    ],
+)
+def test_lasting_statements_are_facts(said):
+    assert consolidation.looks_like_fact(said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "I run pytest and get ImportError",
+        "I run the script but it returns null",
+        "I have a segfault in the parser",
+        "I have three failing tests in the suite",
+        "I use the new flag and then the build fails",
+        "I've been trying this since noon",
+        "I've been a bit stuck since 2 pm",
+        "I have no idea what that means",
+    ],
+)
+def test_reports_from_work_are_not(said):
+    assert not consolidation.looks_like_fact(said)
+
+
+def test_a_broken_character_from_a_model_stops_nothing():
+    made = store.store("Likes \ud83d emoji", source="consolidation")
+    assert store.get_by_id(made["id"])["fact"] == "Likes ? emoji"
